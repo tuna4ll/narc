@@ -12,7 +12,6 @@
 #define PT_INDEX(a)   (((a) >> 12) & 0x1FF)
 
 #define MB2 0x200000
-#define USER_SPACE_END 0x800000000000ull
 
 extern char __kernel_start[], __text_start[], __rodata_start[], __data_start[], __kernel_end[];
 

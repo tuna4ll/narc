@@ -13,6 +13,8 @@
 #define PTE_PAT     (1ull << 7)
 #define PTE_NX      (1ull << 63)
 
+#define USER_SPACE_END 0x800000000000ull
+
 #define PTE_ADDR_MASK 0x000FFFFFFFFFF000ull
 
 bool vmm_init(struct boot_info *boot);

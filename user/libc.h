@@ -8,6 +8,7 @@
 #define PROT_WRITE 2
 #define MAP_PRIVATE   0x02
 #define MAP_ANONYMOUS 0x20
+#define ARCH_SET_FS 0x1002
 
 size_t strlen(const char *s);
 long read(int fd, char *buf, size_t len);
@@ -24,6 +25,7 @@ long spawn(const char *line);
 long wait(long pid, int *status);
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long offset);
 long munmap(void *addr, size_t len);
+long arch_prctl(int code, unsigned long addr);
 void exit(int code) __attribute__((noreturn));
 
 #endif

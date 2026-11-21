@@ -5,4 +5,12 @@
 __attribute__((noreturn))
 void khalt(void);
 
+#include <stdint.h>
+
+#define MSR_FS_BASE 0xC0000100
+
+static inline void wrmsr(uint32_t msr, uint64_t value) {
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}
+
 #endif /* KERNEL_CPU_H */

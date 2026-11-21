@@ -13,6 +13,7 @@
 #include "idt.h"
 #include "vfs.h"
 #include "errno.h"
+#include "cpu.h"
 
 #define KSTACK_REGION 0xFFFFB00000000000ull
 #define KSTACK_PAGES (KERNEL_STACK_SIZE / PAGE_SIZE)
@@ -23,6 +24,12 @@
 #define PF_W 2
 #define ET_EXEC 2
 #define EM_X86_64 62
+#define AT_NULL   0
+#define AT_PHDR   3
+#define AT_PHENT  4
+#define AT_PHNUM  5
+#define AT_PAGESZ 6
+#define AT_ENTRY  9
 #define PROT_WRITE 2
 #define PROT_EXEC 4
 #define USER_IMAGE_END (USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE)
@@ -97,7 +104,13 @@ static bool load_segment(uint64_t pml4, const uint8_t *image, const struct elf_s
     return true;
 }
 
-static bool load_elf(uint64_t pml4, const uint8_t *image, uint64_t size, uint64_t *entry) {
+struct elf_info {
+    uint64_t entry;
+    uint64_t phdr;
+    uint16_t phnum;
+};
+
+static bool load_elf(uint64_t pml4, const uint8_t *image, uint64_t size, struct elf_info *info) {
     if (size < sizeof(struct elf_header))
         return false;
 
@@ -114,6 +127,7 @@ static bool load_elf(uint64_t pml4, const uint8_t *image, uint64_t size, uint64_
     const struct elf_segment *segments = (const struct elf_segment *)(image + h->phoff);
     uint64_t next_free = USER_CODE_ADDR;
     bool entry_ok = false;
+    info->phdr = 0;
 
     for (uint16_t i = 0; i < h->phnum; i++) {
         const struct elf_segment *s = &segments[i];
@@ -134,11 +148,16 @@ static bool load_elf(uint64_t pml4, const uint8_t *image, uint64_t size, uint64_
             return false;
         next_free = end;
 
+        // the headers are only visible to userspace when a segment covers them
+        if (h->phoff >= s->offset && h->phoff - s->offset < s->filesz)
+            info->phdr = s->vaddr + (h->phoff - s->offset);
+
         if ((s->flags & PF_X) && h->entry >= s->vaddr && h->entry < s->vaddr + s->memsz)
             entry_ok = true;
     }
 
-    *entry = h->entry;
+    info->entry = h->entry;
+    info->phnum = h->phnum;
     return entry_ok;
 }
 
@@ -187,8 +206,8 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
     if (pml4 == 0)
         return NULL;
 
-    uint64_t entry;
-    if (!load_elf(pml4, image, size, &entry)) {
+    struct elf_info elf;
+    if (!load_elf(pml4, image, size, &elf)) {
         vmm_free_address_space(pml4);
         return NULL;
     }
@@ -204,7 +223,7 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
             top_phys = phys;
     }
 
-    // strings then the argv array both fit in the top stack page
+    // sysv layout argc argv null envp null auxv all in the top stack page
     uint8_t *top = vmm_phys_to_virt(top_phys);
     uint64_t top_base = USER_STACK_TOP - PAGE_SIZE;
     uint64_t strings = USER_STACK_TOP - args_len;
@@ -215,16 +234,29 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
         if (args[i] == '\0')
             argc++;
 
-    uint64_t argv = (strings - (argc + 1) * sizeof(uint64_t)) & ~(uint64_t)15;
-    uint64_t *vec = (uint64_t *)(top + (argv - top_base));
+    uint64_t auxv[] = {
+        AT_PHDR, elf.phdr, AT_PHENT, sizeof(struct elf_segment), AT_PHNUM, elf.phnum,
+        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, elf.entry, AT_NULL, 0,
+    };
+    // no phdr means a null pair here which still ends the list for a reader
+    if (elf.phdr == 0)
+        auxv[0] = auxv[1] = 0;
+
+    uint64_t words = 1 + (argc + 1) + 1 + sizeof(auxv) / sizeof(auxv[0]);
+    uint64_t sp = (strings - words * sizeof(uint64_t)) & ~(uint64_t)15;
+    uint64_t *vec = (uint64_t *)(top + (sp - top_base));
     uint64_t at = strings;
+
+    *vec++ = argc;
     for (int i = 0; i < argc; i++) {
-        vec[i] = at;
+        *vec++ = at;
         while (args[at - strings] != '\0')
             at++;
         at++;
     }
-    vec[argc] = 0;
+    *vec++ = 0;
+    *vec++ = 0;
+    memcpy(vec, auxv, sizeof(auxv));
 
     uint8_t *kstack = kstack_alloc(p - processes);
     if (kstack == NULL) {
@@ -234,15 +266,11 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
 
     struct interrupt_frame *frame = (struct interrupt_frame *)(kstack + KERNEL_STACK_SIZE) - 1;
     memset(frame, 0, sizeof(*frame));
-    frame->rip = entry;
+    frame->rip = elf.entry;
     frame->cs = 0x23;
     frame->rflags = 0x202;
-    // minus 8 looks like a pushed return address
-    frame->rsp = argv - 8;
+    frame->rsp = sp;
     frame->ss = 0x1B;
-    // libc start takes argc and argv like a normal call
-    frame->rdi = argc;
-    frame->rsi = argv;
 
     int n = 0;
     for (; n < PROC_NAME_LEN - 1 && args[n] != '\0'; n++)
@@ -264,9 +292,10 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
 
     memcpy(p->cwd, "/", 2);
     p->mmap_next = USER_MMAP_BASE;
+    p->fs_base = 0;
     p->state = PROC_READY;
 
-    kprint("PROC: created pid %d (%s) cr3 0x%lx entry 0x%lx\n", p->pid, p->name, pml4, entry);
+    kprint("PROC: created pid %d (%s) cr3 0x%lx entry 0x%lx\n", p->pid, p->name, pml4, elf.entry);
 
     return p;
 }
@@ -435,6 +464,7 @@ uint64_t schedule(uint64_t rsp) {
     if (next != &idle)
         tss_set_rsp0((uint64_t)next->kernel_stack + KERNEL_STACK_SIZE);
     vmm_write_cr3(next->pml4);
+    wrmsr(MSR_FS_BASE, next->fs_base);
 
     return next->rsp;
 }
@@ -593,5 +623,15 @@ int64_t process_munmap(uint64_t addr, uint64_t len) {
         return -EINVAL;
 
     unmap_range(addr, (len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1));
+    return 0;
+}
+
+// lower half only so wrmsr never sees a non canonical address
+int64_t process_set_fs(uint64_t addr) {
+    if (addr >= USER_SPACE_END)
+        return -EINVAL;
+
+    current->fs_base = addr;
+    wrmsr(MSR_FS_BASE, addr);
     return 0;
 }

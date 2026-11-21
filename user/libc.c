@@ -14,8 +14,9 @@
 #define SYS_GETCWD  79
 #define SYS_CHDIR   80
 #define SYS_READDIR 89
+#define SYS_ARCH_PRCTL 158
 
-int main(int argc, char **argv);
+int main(int argc, char **argv, char **envp);
 
 static long syscall3(long num, long arg1, long arg2, long arg3) {
     long ret;
@@ -101,8 +102,23 @@ void exit(int code) {
     }
 }
 
-// the kernel puts argc and argv in rdi and rsi
-__attribute__((section(".text._start")))
-void _start(int argc, char **argv) {
-    exit(main(argc, argv));
+long arch_prctl(int code, unsigned long addr) {
+    return syscall3(SYS_ARCH_PRCTL, code, (long)addr, 0);
 }
+
+__attribute__((used))
+static void start_c(long *sp) {
+    int argc = (int)sp[0];
+    char **argv = (char **)(sp + 1);
+    exit(main(argc, argv, argv + argc + 1));
+}
+
+// rsp points at argc like the sysv abi says
+__asm__(
+    ".section .text._start\n"
+    ".global _start\n"
+    "_start:\n"
+    "    mov %rsp, %rdi\n"
+    "    call start_c\n"
+    ".previous\n"
+);

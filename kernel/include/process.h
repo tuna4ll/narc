@@ -48,6 +48,7 @@ struct process {
     struct file files[MAX_FILES];
     char cwd[VFS_PATH_MAX];
     uint64_t mmap_next;
+    uint64_t fs_base;
 };
 
 struct process *process_create(const char *args, uint64_t args_len, const uint8_t *image, uint64_t size);
@@ -66,6 +67,7 @@ int process_chdir(const char *path);
 const char *process_cwd(void);
 int64_t process_mmap(uint64_t len, int prot);
 int64_t process_munmap(uint64_t addr, uint64_t len);
+int64_t process_set_fs(uint64_t addr);
 
 __attribute__((noreturn))
 void scheduler_start(void);

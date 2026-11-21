@@ -23,6 +23,7 @@
 #define SYS_GETCWD  79
 #define SYS_CHDIR   80
 #define SYS_READDIR 89
+#define SYS_ARCH_PRCTL 158
 
 #define IO_MAX 4096
 #define INT80_LENGTH 2
@@ -30,6 +31,8 @@
 #define MAP_PRIVATE   0x02
 #define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
+
+#define ARCH_SET_FS 0x1002
 
 static bool copy_user_string(uint64_t addr, char *out, int max) {
     for (int i = 0; i < max; i++) {
@@ -129,6 +132,8 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         regs->rax = anon_private && !(flags & MAP_FIXED) ? process_mmap(regs->rsi, (int)regs->rdx) : -EINVAL;
     } else if (regs->rax == SYS_MUNMAP) {
         regs->rax = process_munmap(regs->rdi, regs->rsi);
+    } else if (regs->rax == SYS_ARCH_PRCTL) {
+        regs->rax = regs->rdi == ARCH_SET_FS ? process_set_fs(regs->rsi) : -EINVAL;
     } else if (regs->rax == SYS_CHDIR) {
         char path[VFS_PATH_MAX];
         regs->rax = copy_user_string(regs->rdi, path, sizeof(path)) ? process_chdir(path) : -1;
