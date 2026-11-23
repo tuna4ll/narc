@@ -349,28 +349,43 @@ static bool has_slash(const char *s) {
 int process_spawn(char *line) {
     uint64_t len = split_args(line);
     if (len == 0)
-        return -1;
+        return -ENOENT;
 
     // bare names come from bin like a fixed search path
     char path[VFS_PATH_MAX];
     if (!absolute_path(has_slash(line) ? cwd() : "/bin", line, path))
-        return -1;
+        return -ENAMETOOLONG;
 
     struct vnode *node = vfs_lookup(path);
-    if (node == NULL || node->type != VFS_FILE || node->size == 0)
-        return -1;
+    if (node == NULL)
+        return -ENOENT;
+    if (node->type != VFS_FILE)
+        return -EACCES;
+    if (node->size == 0)
+        return -ENOEXEC;
+
+    // checked here so a full table is not reported as a bad image
+    bool slot = false;
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        if (processes[i].state == PROC_UNUSED)
+            slot = true;
+    if (!slot)
+        return -EAGAIN;
 
     uint8_t *image = kmalloc(node->size);
     if (image == NULL)
-        return -1;
+        return -ENOMEM;
 
     struct process *p = NULL;
-    if (vfs_read(node, 0, (char *)image, node->size) == (int64_t)node->size)
+    int err = -EIO;
+    if (vfs_read(node, 0, (char *)image, node->size) == (int64_t)node->size) {
         p = process_create(line, len, image, node->size);
+        err = -ENOEXEC;
+    }
     kfree(image);
 
     if (p == NULL)
-        return -1;
+        return err;
 
     memcpy(p->cwd, cwd(), strlen(cwd()) + 1);
     p->parent = current;
@@ -395,7 +410,7 @@ int process_wait(int pid, int *exit_code) {
             p->state = PROC_UNUSED;
         return 1;
     }
-    return -1;
+    return -ECHILD;
 }
 
 void process_sleep(uint64_t ms) {
@@ -536,9 +551,12 @@ void process_interrupt(void) {
 
 int process_open(const char *path) {
     char abs[VFS_PATH_MAX];
-    struct vnode *node = absolute_path(cwd(), path, abs) ? vfs_lookup(abs) : NULL;
+    if (!absolute_path(cwd(), path, abs))
+        return -ENAMETOOLONG;
+
+    struct vnode *node = vfs_lookup(abs);
     if (node == NULL)
-        return -1;
+        return -ENOENT;
 
     for (int i = 0; i < MAX_FILES; i++) {
         struct file *f = &current->files[i];
@@ -548,7 +566,7 @@ int process_open(const char *path) {
             return i;
         }
     }
-    return -1;
+    return -EMFILE;
 }
 
 struct file *process_file(int fd) {
@@ -562,7 +580,7 @@ struct file *process_file(int fd) {
 int process_close(int fd) {
     struct file *f = process_file(fd);
     if (f == NULL)
-        return -1;
+        return -EBADF;
 
     f->node = NULL;
     return 0;
@@ -571,11 +589,13 @@ int process_close(int fd) {
 int process_chdir(const char *path) {
     char abs[VFS_PATH_MAX];
     if (!absolute_path(cwd(), path, abs))
-        return -1;
+        return -ENAMETOOLONG;
 
     struct vnode *node = vfs_lookup(abs);
-    if (node == NULL || node->type != VFS_DIR)
-        return -1;
+    if (node == NULL)
+        return -ENOENT;
+    if (node->type != VFS_DIR)
+        return -ENOTDIR;
 
     memcpy(current->cwd, abs, strlen(abs) + 1);
     return 0;

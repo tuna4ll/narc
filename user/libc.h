@@ -10,6 +10,17 @@
 #define MAP_ANONYMOUS 0x20
 #define ARCH_SET_FS 0x1002
 
+// syscalls return minus these on failure like raw linux syscalls
+#define ENOENT   2
+#define EBADF    9
+#define ECHILD  10
+#define EFAULT  14
+#define ENOTDIR 20
+#define EISDIR  21
+#define EINVAL  22
+#define ERANGE  34
+#define ENOSYS  38
+
 size_t strlen(const char *s);
 long read(int fd, char *buf, size_t len);
 long write(int fd, const char *buf, size_t len);

@@ -163,14 +163,20 @@ struct vnode *vfs_child(struct vnode *dir, uint64_t index) {
 }
 
 int64_t vfs_read(struct vnode *node, uint64_t offset, char *buf, uint64_t len) {
-    if (node->type != VFS_FILE || node->ops == NULL || node->ops->read == NULL)
-        return -1;
+    if (node->type != VFS_FILE)
+        return -EISDIR;
+    // no op means the node was never meant for this like a write to initramfs
+    if (node->ops == NULL || node->ops->read == NULL)
+        return -EBADF;
     return node->ops->read(node, offset, buf, len);
 }
 
 int64_t vfs_write(struct vnode *node, uint64_t offset, const char *buf, uint64_t len) {
-    if (node->type != VFS_FILE || node->ops == NULL || node->ops->write == NULL)
-        return -1;
+    if (node->type != VFS_FILE)
+        return -EISDIR;
+    // no op means the node was never meant for this like a write to initramfs
+    if (node->ops == NULL || node->ops->write == NULL)
+        return -EBADF;
     return node->ops->write(node, offset, buf, len);
 }
 

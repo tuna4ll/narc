@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "errno.h"
+
 #define VFS_FILE 1
 #define VFS_DIR  2
 
@@ -11,7 +13,7 @@
 #define VFS_PATH_MAX 256
 
 // read returns this when the caller should sleep and retry
-#define VFS_AGAIN (-2)
+#define VFS_AGAIN (-EAGAIN)
 
 struct vnode;
 

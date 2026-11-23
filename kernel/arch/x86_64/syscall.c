@@ -48,10 +48,11 @@ static bool copy_user_string(uint64_t addr, char *out, int max) {
 static uint64_t sys_read(struct interrupt_frame *regs) {
     struct file *file = process_file((int)regs->rdi);
     char *buf = (char *)regs->rsi;
-    uint64_t len = regs->rdx;
+    // a short read is legal so big requests are cut down
+    uint64_t len = regs->rdx < IO_MAX ? regs->rdx : IO_MAX;
 
-    if (file == NULL || len > IO_MAX || !vmm_user_ok(regs->rsi, len, true)) {
-        regs->rax = -1;
+    if (file == NULL || !vmm_user_ok(regs->rsi, len, true)) {
+        regs->rax = file == NULL ? -EBADF : -EFAULT;
         return (uint64_t)regs;
     }
 
@@ -73,10 +74,10 @@ static uint64_t sys_read(struct interrupt_frame *regs) {
 static uint64_t sys_write(struct interrupt_frame *regs) {
     struct file *file = process_file((int)regs->rdi);
     const char *buf = (const char *)regs->rsi;
-    uint64_t len = regs->rdx;
+    uint64_t len = regs->rdx < IO_MAX ? regs->rdx : IO_MAX;
 
-    if (file == NULL || len > IO_MAX || !vmm_user_ok(regs->rsi, len, false)) {
-        regs->rax = -1;
+    if (file == NULL || !vmm_user_ok(regs->rsi, len, false)) {
+        regs->rax = file == NULL ? -EBADF : -EFAULT;
         return (uint64_t)regs;
     }
 
@@ -93,9 +94,18 @@ static uint64_t sys_readdir(struct interrupt_frame *regs) {
     char *buf = (char *)regs->rsi;
     uint64_t len = regs->rdx;
 
-    if (file == NULL || file->node->type != VFS_DIR || len == 0 || len > IO_MAX
-        || !vmm_user_ok(regs->rsi, len, true)) {
-        regs->rax = -1;
+    int64_t err = 0;
+    if (file == NULL)
+        err = -EBADF;
+    else if (file->node->type != VFS_DIR)
+        err = -ENOTDIR;
+    else if (len == 0 || len > IO_MAX)
+        err = -EINVAL;
+    else if (!vmm_user_ok(regs->rsi, len, true))
+        err = -EFAULT;
+
+    if (err != 0) {
+        regs->rax = err;
         return (uint64_t)regs;
     }
 
@@ -122,7 +132,7 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         return sys_write(regs);
     } else if (regs->rax == SYS_OPEN) {
         char path[VFS_PATH_MAX];
-        regs->rax = copy_user_string(regs->rdi, path, sizeof(path)) ? process_open(path) : -1;
+        regs->rax = copy_user_string(regs->rdi, path, sizeof(path)) ? process_open(path) : -EFAULT;
     } else if (regs->rax == SYS_CLOSE) {
         regs->rax = process_close((int)regs->rdi);
     } else if (regs->rax == SYS_MMAP) {
@@ -136,13 +146,13 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         regs->rax = regs->rdi == ARCH_SET_FS ? process_set_fs(regs->rsi) : -EINVAL;
     } else if (regs->rax == SYS_CHDIR) {
         char path[VFS_PATH_MAX];
-        regs->rax = copy_user_string(regs->rdi, path, sizeof(path)) ? process_chdir(path) : -1;
+        regs->rax = copy_user_string(regs->rdi, path, sizeof(path)) ? process_chdir(path) : -EFAULT;
     } else if (regs->rax == SYS_GETCWD) {
         const char *dir = process_cwd();
         uint64_t len = strlen(dir);
 
         if (regs->rsi <= len || !vmm_user_ok(regs->rdi, len + 1, true)) {
-            regs->rax = -1;
+            regs->rax = regs->rsi <= len ? -ERANGE : -EFAULT;
             return (uint64_t)regs;
         }
 
@@ -162,10 +172,10 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         return schedule((uint64_t)regs);
     } else if (regs->rax == SYS_SPAWN) {
         char line[ARGS_MAX];
-        regs->rax = copy_user_string(regs->rdi, line, sizeof(line)) ? process_spawn(line) : -1;
+        regs->rax = copy_user_string(regs->rdi, line, sizeof(line)) ? process_spawn(line) : -EFAULT;
     } else if (regs->rax == SYS_WAIT) {
         if (regs->rsi != 0 && !vmm_user_ok(regs->rsi, sizeof(int), true)) {
-            regs->rax = -1;
+            regs->rax = -EFAULT;
             return (uint64_t)regs;
         }
 
@@ -179,9 +189,9 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
 
         if (result > 0 && regs->rsi != 0)
             *(int *)regs->rsi = exit_code;
-        regs->rax = result > 0 ? regs->rdi : (uint64_t)-1;
+        regs->rax = result > 0 ? regs->rdi : (uint64_t)result;
     } else {
-        regs->rax = -1;
+        regs->rax = -ENOSYS;
     }
     return (uint64_t)regs;
 }
