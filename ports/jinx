@@ -1,0 +1,25 @@
+#!/bin/sh
+
+# fetches the pinned jinx once and runs it
+
+set -e
+
+jinx_commit=3542778ff0c772285b3348b06039927c71b0c110
+jinx_sha256=42d07c542d048e64e41472cc5892825e0f008c516781413cef734f6f66c66ccf
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+jinx="${here}/.jinx-fetched/jinx"
+
+if ! sha256sum "${jinx}" 2>/dev/null | grep -q "^${jinx_sha256} "; then
+    mkdir -p "${here}/.jinx-fetched"
+    wget -q -O "${jinx}.tmp" "https://raw.githubusercontent.com/Mintsuki/Jinx/${jinx_commit}/jinx"
+    if ! sha256sum "${jinx}.tmp" | grep -q "^${jinx_sha256} "; then
+        rm -f "${jinx}.tmp"
+        echo "jinx does not match the pinned sha256" >&2
+        exit 1
+    fi
+    mv "${jinx}.tmp" "${jinx}"
+    chmod +x "${jinx}"
+fi
+
+exec "${jinx}" "$@"

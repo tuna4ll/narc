@@ -7,6 +7,11 @@ void khalt(void);
 
 #include <stdint.h>
 
+#define FPU_STATE_SIZE 512
+
+void cpu_enable_sse(void);
+void cpu_init_fpu_state(uint8_t *state);
+
 #define MSR_FS_BASE 0xC0000100
 
 static inline void wrmsr(uint32_t msr, uint64_t value) {

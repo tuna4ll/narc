@@ -31,3 +31,4 @@ struct rtc_time {
 
 void rtc_read(struct rtc_time *t);
 bool rtc_valid(const struct rtc_time *t);
+uint64_t rtc_unix_time(void);

@@ -4,8 +4,10 @@
 #define SYS_WRITE   1
 #define SYS_OPEN    2
 #define SYS_CLOSE   3
+#define SYS_LSEEK   8
 #define SYS_MMAP    9
 #define SYS_MUNMAP  11
+#define SYS_IOCTL   16
 #define SYS_YIELD   24
 #define SYS_SLEEP   35
 #define SYS_SPAWN   59
@@ -15,6 +17,8 @@
 #define SYS_CHDIR   80
 #define SYS_READDIR 89
 #define SYS_ARCH_PRCTL 158
+#define SYS_FUTEX   202
+#define SYS_CLOCK_GETTIME 228
 
 int main(int argc, char **argv, char **envp);
 
@@ -100,6 +104,22 @@ void exit(int code) {
     syscall3(SYS_EXIT, code, 0, 0);
     for (;;) {
     }
+}
+
+long lseek(int fd, long offset, int whence) {
+    return syscall3(SYS_LSEEK, fd, offset, whence);
+}
+
+long ioctl(int fd, unsigned long request, void *arg) {
+    return syscall3(SYS_IOCTL, fd, (long)request, (long)arg);
+}
+
+long clock_gettime(int clock, struct timespec *ts) {
+    return syscall3(SYS_CLOCK_GETTIME, clock, (long)ts, 0);
+}
+
+long futex(int *addr, int op, int value) {
+    return syscall3(SYS_FUTEX, (long)addr, op, value);
 }
 
 long arch_prctl(int code, unsigned long addr) {

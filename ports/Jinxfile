@@ -1,0 +1,21 @@
+#! /bin/sh
+
+JINX_MAJOR_VER=0.12
+JINX_DEBIAN_SNAPSHOT=20260906T023042Z
+JINX_BASE_PACKAGES="meson ninja-build"
+
+OS_TRIPLET=x86_64-narc
+
+TARGET_CFLAGS="-O2 -pipe"
+TARGET_CXXFLAGS="${TARGET_CFLAGS}"
+TARGET_LDFLAGS=""
+
+meson_configure() {
+    meson setup "${source_dir}" \
+        --cross-file "${base_dir}/build-support/cross_file.txt" \
+        --prefix=${prefix} \
+        --libdir=lib \
+        --buildtype=release \
+        --wrap-mode=nodownload \
+        "$@"
+}

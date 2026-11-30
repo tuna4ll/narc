@@ -68,3 +68,24 @@ bool rtc_valid(const struct rtc_time *t) {
            t->day >= 1 && t->day <= 31 && t->month >= 1 && t->month <= 12 &&
            t->year >= 2000 && t->year <= 2099;
 }
+
+// days since 1970 from the civil date with march as the first month
+static int64_t days_from_civil(int64_t y, int64_t m, int64_t d) {
+    y -= m <= 2;
+    int64_t era = y / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+// the rtc is assumed to run on utc
+uint64_t rtc_unix_time(void) {
+    struct rtc_time t;
+    rtc_read(&t);
+    if (!rtc_valid(&t))
+        return 0;
+
+    int64_t days = days_from_civil(t.year, t.month, t.day);
+    return days * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+}

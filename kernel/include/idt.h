@@ -30,5 +30,7 @@ struct interrupt_frame {
 void idt_init(void);
 uint64_t syscall_handler(struct interrupt_frame *regs);
 
+#define MS_PER_TICK 10
+
 uint64_t timer_get_ticks(void);
 #endif

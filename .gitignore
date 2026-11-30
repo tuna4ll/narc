@@ -18,3 +18,9 @@ compile_commands.json
 
 # sistem
 .DS_Store
+
+# jinx
+ports/sources/
+ports/host-sources/
+ports/.jinx-cache/
+ports/.jinx-fetched/

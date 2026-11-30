@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cpu.h"
 #include "serial.h"
 #include "terminal.h"
 #include "kprint.h"
@@ -171,6 +172,7 @@ void kmain(void) {
     kprint("CS before: 0x%x CS after: 0x%x\n", old_cs, new_cs);
 
     tss_init();
+    cpu_enable_sse();
 
     idt_init();
     pic_remap();

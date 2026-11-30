@@ -30,6 +30,8 @@ struct vnode {
     uint64_t size;
     const struct vnode_ops *ops;
     const void *data;
+    // seek makes no sense on a terminal and isatty asks for this
+    bool tty;
     // only used by in memory filesystems
     struct vnode *parent;
 };

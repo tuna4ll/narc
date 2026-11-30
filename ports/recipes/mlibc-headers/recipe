@@ -1,0 +1,17 @@
+#! /bin/sh
+
+from_source=mlibc
+revision=1
+
+configure() {
+    meson_configure \
+        -Dheaders_only=true
+}
+
+build() {
+    ninja -j${parallelism}
+}
+
+package() {
+    DESTDIR="${dest_dir}" ninja install
+}

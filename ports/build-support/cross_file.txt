@@ -1,0 +1,11 @@
+[binaries]
+c = 'x86_64-narc-gcc'
+cpp = 'x86_64-narc-g++'
+ar = 'x86_64-narc-ar'
+strip = 'x86_64-narc-strip'
+
+[host_machine]
+system = 'narc'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'

@@ -36,15 +36,22 @@ FLANTERM_OBJS := $(patsubst $(FLANTERM_DIR)/src/%.c,$(BUILD)/flanterm-obj/%.o,$(
 
 # user code, no sse (limine leaves it off)
 USER_CFLAGS := -m64 -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -mgeneral-regs-only -fno-tree-loop-distribute-patterns
-USER_PROGS := sh ls cat echo hello crash cli a b spin parent div ud mem tls
+USER_PROGS := sh ls cat echo hello crash cli a b spin parent div ud mem tls sys
 USER_ELFS := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
 INITRAMFS := $(BUILD)/initramfs.tar
+
+# ports are built by jinx in ports and their bin lands in the initramfs
+PORTS := hello
+JINX := $(CURDIR)/ports/jinx
+JINX_BUILD := $(BUILD)/jinx
+SYSROOT := $(BUILD)/sysroot
 
 ISO := $(BUILD)/narc.iso
 ISO_ROOT := $(BUILD)/iso_root
 
 .PHONY: all deps run run-uefi clean distclean check
 .SECONDARY:
+.NOTINTERMEDIATE: $(SYSROOT)
 all: $(ISO)
 
 deps: $(DEPS_STAMPS) $(LIMINE_BIN)/limine
@@ -78,8 +85,17 @@ $(BUILD)/user/%.o: user/%.c user/libc.h
 $(BUILD)/user/%.elf: $(BUILD)/user/%.o $(BUILD)/user/libc.o user/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld -o $@ $(BUILD)/user/libc.o $<
 
-$(INITRAMFS): $(USER_ELFS) user/welcome.txt
-	tar --format=ustar --transform='s,^\(.*\)\.elf$$,bin/\1,' -cf $@ -C $(BUILD)/user $(notdir $(USER_ELFS)) -C $(CURDIR)/user welcome.txt
+$(INITRAMFS): $(USER_ELFS) user/welcome.txt $(SYSROOT)
+	tar --format=ustar --transform='s,^\(.*\)\.elf$$,bin/\1,' --transform='s,^usr/bin/,bin/,' -cf $@ -C $(BUILD)/user $(notdir $(USER_ELFS)) -C $(CURDIR)/user welcome.txt \
+		-C $(CURDIR)/$(SYSROOT) $$(cd $(SYSROOT) && echo usr/bin/*)
+
+# jinx builds binutils gcc mlibc and the ports on the first run so it takes a while
+$(SYSROOT): $(shell find ports/Jinxfile ports/build-support ports/host-recipes ports/recipes ports/hello -type f)
+	@[ -f $(JINX_BUILD)/.jinx-parameters ] || (cd ports && $(JINX) init $(CURDIR)/$(JINX_BUILD))
+	cd $(JINX_BUILD) && $(JINX) build $(PORTS)
+	rm -rf $@ $@.tmp
+	cd $(JINX_BUILD) && $(JINX) install $(CURDIR)/$@.tmp $(PORTS)
+	mv $@.tmp $@
 
 $(FLANTERM_SRCS): | $(FLANTERM_DIR)/.git
 

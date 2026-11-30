@@ -4,12 +4,14 @@
 #include <stdint.h>
 
 #include "vfs.h"
+#include "cpu.h"
 
 #define MAX_PROCESSES 16
 
 #define USER_CODE_ADDR   0x400000
-#define USER_STACK_TOP   0x800000
-#define USER_STACK_PAGES 4
+// stack sits at the top of the lower half away from the image and mmap
+#define USER_STACK_TOP   0x7FFFFFFFF000ull
+#define USER_STACK_PAGES 64
 #define USER_MMAP_BASE   0x100000000000ull
 #define USER_MMAP_END    0x7F0000000000ull
 #define KERNEL_STACK_SIZE 16384
@@ -49,6 +51,8 @@ struct process {
     char cwd[VFS_PATH_MAX];
     uint64_t mmap_next;
     uint64_t fs_base;
+    // fxsave needs 16 byte alignment
+    uint8_t fpu[FPU_STATE_SIZE] __attribute__((aligned(16)));
 };
 
 struct process *process_create(const char *args, uint64_t args_len, const uint8_t *image, uint64_t size);

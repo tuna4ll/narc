@@ -50,7 +50,7 @@ static const struct vnode_ops console_ops = {
 
 static struct vnode nodes[DEVFS_NODES] = {
     { .type = VFS_DIR, .ops = &dir_ops },
-    { .name = "console", .type = VFS_FILE, .ops = &console_ops, .parent = &nodes[0] },
+    { .name = "console", .type = VFS_FILE, .ops = &console_ops, .tty = true, .parent = &nodes[0] },
 };
 
 struct vnode *devfs_root(void) {

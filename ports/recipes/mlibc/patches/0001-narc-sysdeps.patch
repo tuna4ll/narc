@@ -1,0 +1,369 @@
+diff --git a/meson.build b/meson.build
+index f40c7b5..93d5791 100644
+--- a/meson.build
++++ b/meson.build
+@@ -349,6 +349,10 @@ elif host_machine.system() == 'cryptix'
+ # ANCHOR: demo-sysdeps
+ elif host_machine.system() == 'demo'
+ 	subdir('sysdeps/demo')
++elif host_machine.system() == 'narc'
++	rtld_include_dirs += include_directories('sysdeps/narc/include')
++	libc_include_dirs += include_directories('sysdeps/narc/include')
++	subdir('sysdeps/narc')
+ # ANCHOR_END: demo-sysdeps
+ else
+ 	error('No sysdeps defined for OS: ' + host_machine.system())
+diff --git a/sysdeps/narc/entry.cpp b/sysdeps/narc/entry.cpp
+new file mode 100644
+index 0000000..68fac27
+--- /dev/null
++++ b/sysdeps/narc/entry.cpp
+@@ -0,0 +1,15 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <mlibc/elf/startup.h>
++
++extern "C" void __dlapi_enter(uintptr_t *);
++
++extern char **environ;
++
++extern "C" void __mlibc_entry(uintptr_t *entry_stack, int (*main_fn)(int argc, char *argv[], char *env[])) {
++	__dlapi_enter(entry_stack);
++
++	auto result = main_fn(mlibc::entry_stack.argc, mlibc::entry_stack.argv, environ);
++	exit(result);
++}
++
+diff --git a/sysdeps/narc/include/mlibc/sysdeps.hpp b/sysdeps/narc/include/mlibc/sysdeps.hpp
+new file mode 100644
+index 0000000..da69d27
+--- /dev/null
++++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include <mlibc/sysdep-signatures.hpp>
++
++namespace mlibc {
++
++struct NarcSysdepTags :
++	LibcPanic,
++	LibcLog,
++	Isatty,
++	Write,
++	TpSet,
++	AnonAllocate,
++	AnonFree,
++	Seek,
++	Exit,
++	Close,
++	FutexWake,
++	FutexWait,
++	Read,
++	Open,
++	VmMap,
++	VmUnmap,
++	ClockGet
++{};
++
++template<typename Tag>
++using Sysdeps = SysdepOf<NarcSysdepTags, Tag>;
++
++struct SysdepTraits {
++	static constexpr bool usesRtNetlink = false;
++};
++
++} // namespace mlibc
+diff --git a/sysdeps/narc/meson.build b/sysdeps/narc/meson.build
+new file mode 100644
+index 0000000..eee5bcb
+--- /dev/null
++++ b/sysdeps/narc/meson.build
+@@ -0,0 +1,84 @@
++sysdep_supported_options = {
++	'posix': true,
++	'glibc': true,
++}
++
++rtld_sources += files(
++	'sysdeps.cpp',
++)
++
++libc_sources += files(
++	'entry.cpp',
++	'sysdeps.cpp',
++)
++
++if not no_headers
++	install_headers(
++		'include/abi-bits/auxv.h',
++		'include/abi-bits/blkcnt_t.h',
++		'include/abi-bits/blksize_t.h',
++		'include/abi-bits/clockid_t.h',
++		'include/abi-bits/dev_t.h',
++		'include/abi-bits/errno.h',
++		'include/abi-bits/fcntl.h',
++		'include/abi-bits/gid_t.h',
++		'include/abi-bits/ino_t.h',
++		'include/abi-bits/ioctls.h',
++		'include/abi-bits/limits.h',
++		'include/abi-bits/mode_t.h',
++		'include/abi-bits/nlink_t.h',
++		'include/abi-bits/pid_t.h',
++		'include/abi-bits/seek-whence.h',
++		'include/abi-bits/signal.h',
++		'include/abi-bits/stat.h',
++		'include/abi-bits/uid_t.h',
++		'include/abi-bits/vm-flags.h',
++		'include/abi-bits/wait.h',
++		'include/abi-bits/riscv-hwprobe.h',
++		'include/abi-bits/sigevent.h',
++		'include/abi-bits/sigval.h',
++		'include/abi-bits/sa_family_t.h',
++		'include/abi-bits/sockaddr_storage.h',
++		'include/abi-bits/sig-limits.h',
++		'include/abi-bits/suseconds_t.h',
++		'include/abi-bits/access.h',
++		'include/abi-bits/socklen_t.h',
++		'include/abi-bits/socket.h',
++		'include/abi-bits/poll.h',
++		'include/abi-bits/resource.h',
++		'include/abi-bits/in.h',
++		'include/abi-bits/rlim_t.h',
++		'include/abi-bits/utsname.h',
++		'include/abi-bits/fd_set.h',
++		'include/abi-bits/sem.h',
++		'include/abi-bits/time.h',
++		'include/abi-bits/ipc.h',
++		'include/abi-bits/statvfs.h',
++		'include/abi-bits/fsblkcnt_t.h',
++		'include/abi-bits/fsfilcnt_t.h',
++		'include/abi-bits/shm.h',
++		'include/abi-bits/termios.h',
++		'include/abi-bits/msg.h',
++		'include/abi-bits/mqueue.h',
++		'include/abi-bits/utmp-defines.h',
++		'include/abi-bits/utmpx.h',
++		'include/abi-bits/sigset_t.h',
++		'include/abi-bits/aio.h',
++		'include/abi-bits/sched_param.h',
++		subdir: 'abi-bits',
++		follow_symlinks: true
++	)
++endif
++
++if not headers_only
++	foreach crtthing : ['crt1', 'crti', 'crtn']
++		custom_target(crtthing,
++			build_by_default: true,
++			command: c_compiler.cmd_array() + freestanding_hdrs_args + ['-c', '-o', '@OUTPUT@', '@INPUT@'],
++			input: host_machine.cpu_family() / crtthing + '.S',
++			output: crtthing + '.o',
++			install: true,
++			install_dir: get_option('libdir'),
++		)
++	endforeach
++endif
+diff --git a/sysdeps/narc/sysdeps.cpp b/sysdeps/narc/sysdeps.cpp
+new file mode 100644
+index 0000000..f5bce4f
+--- /dev/null
++++ b/sysdeps/narc/sysdeps.cpp
+@@ -0,0 +1,151 @@
++#include <abi-bits/errno.h>
++#include <bits/ensure.h>
++#include <mlibc/all-sysdeps.hpp>
++#include <string.h>
++#include <sys/mman.h>
++
++// numbers and the minus errno returns follow linux
++#define SYS_READ 0
++#define SYS_WRITE 1
++#define SYS_OPEN 2
++#define SYS_CLOSE 3
++#define SYS_LSEEK 8
++#define SYS_MMAP 9
++#define SYS_MUNMAP 11
++#define SYS_IOCTL 16
++#define SYS_EXIT 60
++#define SYS_ARCH_PRCTL 158
++#define SYS_FUTEX 202
++#define SYS_CLOCK_GETTIME 228
++
++#define ARCH_SET_FS 0x1002
++#define TCGETS 0x5401
++#define FUTEX_WAIT 0
++#define FUTEX_WAKE 1
++
++namespace {
++
++long syscall6(long n, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0, long a5 = 0, long a6 = 0) {
++	long ret;
++	register long r10 asm("r10") = a4;
++	register long r8 asm("r8") = a5;
++	register long r9 asm("r9") = a6;
++	asm volatile("int $0x80"
++	             : "=a"(ret)
++	             : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
++	             : "memory");
++	return ret;
++}
++
++// turns a raw return into an errno for mlibc or zero
++int error_of(long ret) {
++	return ret < 0 && ret > -4096 ? -ret : 0;
++}
++
++} // namespace
++
++namespace mlibc {
++
++void Sysdeps<LibcPanic>::operator()() {
++	sysdep<LibcLog>("mlibc panic");
++	sysdep<Exit>(-1);
++}
++
++void Sysdeps<LibcLog>::operator()(const char *msg) {
++	syscall6(SYS_WRITE, 2, (long)msg, strlen(msg));
++	syscall6(SYS_WRITE, 2, (long)"\n", 1);
++}
++
++int Sysdeps<Isatty>::operator()(int fd) {
++	char termios[64];
++	return error_of(syscall6(SYS_IOCTL, fd, TCGETS, (long)termios));
++}
++
++int Sysdeps<Write>::operator()(int fd, void const *buf, size_t size, ssize_t *ret) {
++	long n = syscall6(SYS_WRITE, fd, (long)buf, size);
++	if (int e = error_of(n))
++		return e;
++	*ret = n;
++	return 0;
++}
++
++int Sysdeps<Read>::operator()(int fd, void *buf, size_t size, ssize_t *ret) {
++	long n = syscall6(SYS_READ, fd, (long)buf, size);
++	if (int e = error_of(n))
++		return e;
++	*ret = n;
++	return 0;
++}
++
++// flags and mode are ignored because every file is read only for now
++int Sysdeps<Open>::operator()(const char *path, int, mode_t, int *fd) {
++	long n = syscall6(SYS_OPEN, (long)path);
++	if (int e = error_of(n))
++		return e;
++	*fd = n;
++	return 0;
++}
++
++int Sysdeps<Close>::operator()(int fd) {
++	return error_of(syscall6(SYS_CLOSE, fd));
++}
++
++int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offset) {
++	long n = syscall6(SYS_LSEEK, fd, offset, whence);
++	if (int e = error_of(n))
++		return e;
++	*new_offset = n;
++	return 0;
++}
++
++int Sysdeps<TpSet>::operator()(void *pointer) {
++	return error_of(syscall6(SYS_ARCH_PRCTL, ARCH_SET_FS, (long)pointer));
++}
++
++int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
++	long n = syscall6(SYS_MMAP, (long)hint, size, prot, flags, fd, offset);
++	if (int e = error_of(n))
++		return e;
++	*window = (void *)n;
++	return 0;
++}
++
++int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
++	return error_of(syscall6(SYS_MUNMAP, (long)pointer, size));
++}
++
++int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
++	return sysdep<VmMap>(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, pointer);
++}
++
++int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
++	return sysdep<VmUnmap>(pointer, size);
++}
++
++void Sysdeps<Exit>::operator()(int status) {
++	syscall6(SYS_EXIT, status);
++	__builtin_unreachable();
++}
++
++// the kernel ignores the timeout because a wait never sleeps yet
++int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const timespec *) {
++	return error_of(syscall6(SYS_FUTEX, (long)pointer, FUTEX_WAIT, expected));
++}
++
++int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
++	return error_of(syscall6(SYS_FUTEX, (long)pointer, FUTEX_WAKE, all ? 0x7fffffff : 1));
++}
++
++int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
++	struct {
++		long sec;
++		long nsec;
++	} ts;
++	if (int e = error_of(syscall6(SYS_CLOCK_GETTIME, clock, (long)&ts)))
++		return e;
++	*secs = ts.sec;
++	*nanos = ts.nsec;
++	return 0;
++}
++
++} // namespace mlibc
+diff --git a/sysdeps/narc/x86_64/crt1.S b/sysdeps/narc/x86_64/crt1.S
+new file mode 100644
+index 0000000..e8abbc4
+--- /dev/null
++++ b/sysdeps/narc/x86_64/crt1.S
+@@ -0,0 +1,8 @@
++.section .text
++.global _start
++_start:
++	mov %rsp, %rdi
++	mov $main, %rsi
++	call __mlibc_entry
++
++.section .note.GNU-stack,"",%progbits
+diff --git a/sysdeps/narc/x86_64/crti.S b/sysdeps/narc/x86_64/crti.S
+new file mode 100644
+index 0000000..6e9cdb3
+--- /dev/null
++++ b/sysdeps/narc/x86_64/crti.S
+@@ -0,0 +1,11 @@
++.section .init
++.global _init
++_init:
++	push %rax
++
++.section .fini
++.global _fini
++_fini:
++	push %rax
++
++.section .note.GNU-stack,"",%progbits
+diff --git a/sysdeps/narc/x86_64/crtn.S b/sysdeps/narc/x86_64/crtn.S
+new file mode 100644
+index 0000000..a947906
+--- /dev/null
++++ b/sysdeps/narc/x86_64/crtn.S
+@@ -0,0 +1,9 @@
++.section .init
++	pop %rax
++	ret
++
++.section .fini
++	pop %rax
++	ret
++
++.section .note.GNU-stack,"",%progbits

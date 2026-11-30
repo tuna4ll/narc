@@ -17,7 +17,6 @@
 
 #define KSTACK_REGION 0xFFFFB00000000000ull
 #define KSTACK_PAGES (KERNEL_STACK_SIZE / PAGE_SIZE)
-#define MS_PER_TICK 10
 
 #define PT_LOAD 1
 #define PF_X 1
@@ -32,7 +31,7 @@
 #define AT_ENTRY  9
 #define PROT_WRITE 2
 #define PROT_EXEC 4
-#define USER_IMAGE_END (USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE)
+#define USER_IMAGE_END USER_MMAP_BASE
 
 struct elf_header {
     uint8_t ident[16];
@@ -293,6 +292,7 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
     memcpy(p->cwd, "/", 2);
     p->mmap_next = USER_MMAP_BASE;
     p->fs_base = 0;
+    cpu_init_fpu_state(p->fpu);
     p->state = PROC_READY;
 
     kprint("PROC: created pid %d (%s) cr3 0x%lx entry 0x%lx\n", p->pid, p->name, pml4, elf.entry);
@@ -454,6 +454,8 @@ uint64_t schedule(uint64_t rsp) {
         return rsp;
 
     current->rsp = rsp;
+    // the kernel is built without sse so user registers are still intact here
+    __asm__ volatile ("fxsave %0" : "=m"(current->fpu));
     if (current->state == PROC_RUNNING)
         current->state = PROC_READY;
 
@@ -480,6 +482,7 @@ uint64_t schedule(uint64_t rsp) {
         tss_set_rsp0((uint64_t)next->kernel_stack + KERNEL_STACK_SIZE);
     vmm_write_cr3(next->pml4);
     wrmsr(MSR_FS_BASE, next->fs_base);
+    __asm__ volatile ("fxrstor %0" : : "m"(next->fpu));
 
     return next->rsp;
 }
@@ -503,6 +506,7 @@ void scheduler_start(void) {
     idle.pid = 0;
     memcpy(idle.name, "idle", 5);
     idle.pml4 = vmm_kernel_space();
+    cpu_init_fpu_state(idle.fpu);
     idle.state = PROC_RUNNING;
     current = &idle;
 
