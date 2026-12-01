@@ -295,7 +295,7 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
     cpu_init_fpu_state(p->fpu);
     p->state = PROC_READY;
 
-    kprint("PROC: created pid %d (%s) cr3 0x%lx entry 0x%lx\n", p->pid, p->name, pml4, elf.entry);
+    kprint("proc: pid %d (%s) started\n", p->pid, p->name);
 
     return p;
 }
@@ -510,12 +510,12 @@ void scheduler_start(void) {
     idle.state = PROC_RUNNING;
     current = &idle;
 
-    kprint("SCHED: starting\n");
+    kprint("sched: started\n");
     kernel_idle();
 }
 
 static void process_kill(struct process *p, int code) {
-    kprint("PROC: pid %d (%s) exited with code %d\n", p->pid, p->name, code);
+    kprint("proc: pid %d (%s) exited with code %d\n", p->pid, p->name, code);
 
     p->exit_code = code;
     p->state = PROC_DEAD;

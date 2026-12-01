@@ -99,7 +99,7 @@ static int user_exit_code(uint64_t vector) {
 
 static uint64_t exception_handler(struct interrupt_frame *f) {
     if (f->vector == VECTOR_BREAKPOINT) {
-        kprint("Breakpoint interrupt!\n");
+        kprint("idt: breakpoint at 0x%lx\n", f->rip);
         return (uint64_t)f;
     }
 
@@ -112,7 +112,7 @@ static uint64_t exception_handler(struct interrupt_frame *f) {
     bool fatal = f->vector == 2 || f->vector == 8 || f->vector == 18;
 
     if ((f->cs & 3) == 3 && !fatal) {
-        kprint("PROC: exception %lu error 0x%lx rip 0x%lx cr2 0x%lx, killing it\n", f->vector, f->error, f->rip, cr2);
+        kprint("proc: exception %lu error 0x%lx rip 0x%lx cr2 0x%lx, killing it\n", f->vector, f->error, f->rip, cr2);
         process_exit(user_exit_code(f->vector));
         return schedule((uint64_t)f);
     }
@@ -165,7 +165,7 @@ void idt_init(void) {
 
     __asm__ volatile ("lidt %0" : : "m"(idtr) : "memory");
 
-    kprint("IDT initialized!\n");
+    kprint("idt: loaded\n");
 }
 
 uint64_t timer_get_ticks(void) {

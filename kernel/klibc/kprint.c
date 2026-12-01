@@ -5,16 +5,66 @@
 #include "kprint.h"
 #include "terminal.h"
 #include "cpu.h"
+#include "pit.h"
+
+#define COLOR_STAMP "\033[90m"
+#define COLOR_PREFIX "\033[94m"
+#define COLOR_PANIC "\033[91m"
+#define COLOR_RESET "\033[0m"
+
+static bool line_start = true;
+static bool in_prefix = false;
+static bool plain = false;
+
+static void put_number(uint64_t n, unsigned base, bool upper, bool negative,
+                       int width, bool left, char pad);
+
+static void put_raw(const char *s) {
+    while (*s)
+        terminal_putchar(*s++);
+}
+
+// every line starts with the uptime and the first word is the subsystem like in dmesg
+static void put(char c) {
+    if (plain) {
+        terminal_putchar(c);
+        return;
+    }
+
+    if (line_start) {
+        line_start = false;
+        uint64_t us = pit_uptime_us();
+        put_raw(COLOR_STAMP "[");
+        put_number(us / 1000000, 10, false, false, 5, false, ' ');
+        terminal_putchar('.');
+        put_number(us % 1000000, 10, false, false, 6, false, '0');
+        put_raw("]" COLOR_RESET " " COLOR_PREFIX);
+        in_prefix = true;
+    }
+
+    if (in_prefix && (c == ' ' || c == '\n')) {
+        in_prefix = false;
+        put_raw(COLOR_RESET);
+    }
+    terminal_putchar(c);
+    if (in_prefix && c == ':') {
+        in_prefix = false;
+        put_raw(COLOR_RESET);
+    }
+
+    if (c == '\n')
+        line_start = true;
+}
 
 static void put_padded(const char *s, int len, int width, bool left, char pad) {
     if (!left)
         for (int i = len; i < width; i++)
-            terminal_putchar(pad);
+            put(pad);
     for (int i = 0; i < len; i++)
-        terminal_putchar(s[i]);
+        put(s[i]);
     if (left)
         for (int i = len; i < width; i++)
-            terminal_putchar(' ');
+            put(' ');
 }
 
 static void put_number(uint64_t n, unsigned base, bool upper, bool negative,
@@ -30,7 +80,7 @@ static void put_number(uint64_t n, unsigned base, bool upper, bool negative,
 
     if (negative) {
         if (pad == '0') {
-            terminal_putchar('-');
+            put('-');
             width--;
         } else {
             buf[--i] = '-';
@@ -43,7 +93,7 @@ static void put_number(uint64_t n, unsigned base, bool upper, bool negative,
 static void vkprint(const char *fmt, va_list ap) {
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
-            terminal_putchar(*fmt);
+            put(*fmt);
             continue;
         }
         fmt++;
@@ -87,8 +137,8 @@ static void vkprint(const char *fmt, va_list ap) {
             break;
         }
         case 'p':
-            terminal_putchar('0');
-            terminal_putchar('x');
+            put('0');
+            put('x');
             put_number((uintptr_t)va_arg(ap, void *), 16, false, false, 16, false, '0');
             break;
         case 's': {
@@ -107,14 +157,14 @@ static void vkprint(const char *fmt, va_list ap) {
             break;
         }
         case '%':
-            terminal_putchar('%');
+            put('%');
             break;
         case '\0':
             fmt--;
             break;
         default:
-            terminal_putchar('%');
-            terminal_putchar(*fmt);
+            put('%');
+            put(*fmt);
             break;
         }
     }
@@ -124,6 +174,15 @@ void kprint(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vkprint(fmt, ap);
+    va_end(ap);
+}
+
+void kprint_plain(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    plain = true;
+    vkprint(fmt, ap);
+    plain = false;
     va_end(ap);
 }
 
@@ -137,9 +196,9 @@ void panic(const char *fmt, ...) {
 
         va_list ap;
         va_start(ap, fmt);
-        kprint("\nKERNEL PANIC: ");
+        kprint("\npanic: " COLOR_PANIC);
         vkprint(fmt, ap);
-        kprint("\n");
+        kprint(COLOR_RESET "\n");
         va_end(ap);
     }
 

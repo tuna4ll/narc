@@ -43,7 +43,7 @@ void gdt_init(void) {
         : : : "rax", "memory"
     );
 
-    kprint("GDT initialized!\n");
+    kprint("gdt: loaded\n");
 }
 
 void gdt_set_tss(uint64_t base, uint32_t limit) {

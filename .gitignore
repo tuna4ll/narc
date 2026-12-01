@@ -20,7 +20,7 @@ compile_commands.json
 .DS_Store
 
 # jinx
-ports/sources/
-ports/host-sources/
-ports/.jinx-cache/
-ports/.jinx-fetched/
+sources/
+host-sources/
+.jinx-cache/
+.jinx-fetched/

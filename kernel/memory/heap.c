@@ -43,7 +43,7 @@ static void heap_unlock(uint64_t flags) {
 }
 
 static void heap_warn(const char *msg, void *ptr) {
-    kprint("HEAP: %s %p\n", msg, ptr);
+    kprint("heap: %s %p\n", msg, ptr);
 }
 
 static size_t align_up(size_t n) {

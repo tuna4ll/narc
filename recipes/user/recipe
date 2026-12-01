@@ -1,0 +1,20 @@
+#! /bin/sh
+
+version=0.1
+revision=1
+source_dir="user"
+hostdeps="gcc binutils"
+deps="mlibc"
+
+# every c file in user is its own program
+build() {
+    for src in "${source_dir}"/*.c; do
+        ${OS_TRIPLET}-gcc ${TARGET_CFLAGS} -Wall -Wextra -static "${src}" -o "$(basename "${src}" .c)"
+    done
+}
+
+package() {
+    for src in "${source_dir}"/*.c; do
+        install -Dm755 "$(basename "${src}" .c)" "${dest_dir}${prefix}"/bin/"$(basename "${src}" .c)"
+    done
+}

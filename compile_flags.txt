@@ -1,6 +1,6 @@
 -Ikernel/include
+-Ikernel/klibc
 -Ibuild/limine-12.9.6/limine-protocol/include
--Ibuild/flanterm/src
 -std=gnu11
 -ffreestanding
 -m64

@@ -18,7 +18,7 @@ void tss_init(void) {
 
     __asm__ volatile ("ltr %0" : : "r"((uint16_t)TSS_SEG));
 
-    kprint("TSS initialized!\n");
+    kprint("tss: loaded\n");
 }
 
 void tss_set_rsp0(uint64_t rsp0) {
