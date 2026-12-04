@@ -79,7 +79,8 @@ $(INITRAMFS): $(SYSROOT)
 	tar --format=ustar --transform='s,^usr/bin/,bin/,' -cf $@ -C $(SYSROOT) $$(cd $(SYSROOT) && echo usr/bin/*)
 
 # jinx builds binutils gcc and mlibc on the first run so it takes a while
-$(SYSROOT): $(shell find Jinxfile build-support host-recipes recipes user -type f)
+# dirs are listed too so a deleted file also counts as a change
+$(SYSROOT): $(shell find Jinxfile build-support host-recipes recipes user)
 	@[ -f $(JINX_BUILD)/.jinx-parameters ] || $(JINX) init $(CURDIR)/$(JINX_BUILD)
 	cd $(JINX_BUILD) && $(JINX) build $(PORTS)
 	rm -rf $@ $@.tmp

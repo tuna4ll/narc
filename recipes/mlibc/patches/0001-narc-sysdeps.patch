@@ -34,12 +34,38 @@ index 0000000..68fac27
 +	exit(result);
 +}
 +
+diff --git a/sysdeps/narc/include/abi-bits/ioctls.h b/sysdeps/narc/include/abi-bits/ioctls.h
+new file mode 100644
+index 0000000..73172c0
+--- /dev/null
++++ b/sysdeps/narc/include/abi-bits/ioctls.h
+@@ -0,0 +1,20 @@
++#ifndef _ABIBITS_IOCTLS_H
++#define _ABIBITS_IOCTLS_H
++
++/* the tty ioctls narc knows with their linux numbers */
++#define TCGETS 0x5401
++#define TCSETS 0x5402
++#define TCSETSW 0x5403
++#define TCSETSF 0x5404
++#define TIOCSCTTY 0x540E
++#define TIOCGPGRP 0x540F
++#define TIOCSPGRP 0x5410
++#define TIOCGWINSZ 0x5413
++#define TIOCSWINSZ 0x5414
++#define FIONREAD 0x541B
++#define FIONBIO 0x5421
++#define TIOCNOTTY 0x5422
++#define FIONCLEX 0x5450
++#define FIOCLEX 0x5451
++
++#endif /* _ABIBITS_IOCTLS_H */
 diff --git a/sysdeps/narc/include/mlibc/sysdeps.hpp b/sysdeps/narc/include/mlibc/sysdeps.hpp
 new file mode 100644
-index 0000000..da69d27
+index 0000000..7d4c40c
 --- /dev/null
 +++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,48 @@
 +#pragma once
 +
 +#include <mlibc/sysdep-signatures.hpp>
@@ -63,7 +89,21 @@ index 0000000..da69d27
 +	Open,
 +	VmMap,
 +	VmUnmap,
-+	ClockGet
++	ClockGet,
++	Stat,
++	OpenDir,
++	ReadEntries,
++	Dup,
++	Dup2,
++	Ioctl,
++	Tcgetattr,
++	Tcsetattr,
++	GetPid,
++	GetPpid,
++	GetUid,
++	GetEuid,
++	GetGid,
++	GetEgid
 +{};
 +
 +template<typename Tag>
@@ -166,32 +206,50 @@ index 0000000..eee5bcb
 +endif
 diff --git a/sysdeps/narc/sysdeps.cpp b/sysdeps/narc/sysdeps.cpp
 new file mode 100644
-index 0000000..f5bce4f
+index 0000000..ad42fab
 --- /dev/null
 +++ b/sysdeps/narc/sysdeps.cpp
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,259 @@
 +#include <abi-bits/errno.h>
++#include <abi-bits/fcntl.h>
 +#include <bits/ensure.h>
 +#include <mlibc/all-sysdeps.hpp>
 +#include <string.h>
 +#include <sys/mman.h>
++#include <sys/stat.h>
++#include <termios.h>
 +
 +// numbers and the minus errno returns follow linux
 +#define SYS_READ 0
 +#define SYS_WRITE 1
 +#define SYS_OPEN 2
 +#define SYS_CLOSE 3
++#define SYS_STAT 4
++#define SYS_FSTAT 5
++#define SYS_LSTAT 6
 +#define SYS_LSEEK 8
 +#define SYS_MMAP 9
 +#define SYS_MUNMAP 11
 +#define SYS_IOCTL 16
++#define SYS_DUP 32
++#define SYS_DUP2 33
++#define SYS_GETPID 39
 +#define SYS_EXIT 60
++#define SYS_GETUID 102
++#define SYS_GETGID 104
++#define SYS_GETEUID 107
++#define SYS_GETEGID 108
++#define SYS_GETPPID 110
 +#define SYS_ARCH_PRCTL 158
 +#define SYS_FUTEX 202
++#define SYS_GETDENTS64 217
 +#define SYS_CLOCK_GETTIME 228
 +
 +#define ARCH_SET_FS 0x1002
 +#define TCGETS 0x5401
++#define TCSETS 0x5402
++#define TCSETSW 0x5403
++#define TCSETSF 0x5404
 +#define FUTEX_WAIT 0
 +#define FUTEX_WAKE 1
 +
@@ -249,9 +307,9 @@ index 0000000..f5bce4f
 +	return 0;
 +}
 +
-+// flags and mode are ignored because every file is read only for now
-+int Sysdeps<Open>::operator()(const char *path, int, mode_t, int *fd) {
-+	long n = syscall6(SYS_OPEN, (long)path);
++// mode is ignored and of the flags only O_DIRECTORY is checked because every file is read only for now
++int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
++	long n = syscall6(SYS_OPEN, (long)path, flags);
 +	if (int e = error_of(n))
 +		return e;
 +	*fd = n;
@@ -318,6 +376,96 @@ index 0000000..f5bce4f
 +	*secs = ts.sec;
 +	*nanos = ts.nsec;
 +	return 0;
++}
++
++// the kernel has no fstatat so the target picks stat lstat or fstat
++int Sysdeps<Stat>::operator()(fsfd_target fsfdt, int fd, const char *path, int flags, struct stat *statbuf) {
++	bool empty_path = path == nullptr || path[0] == '\0';
++
++	if (fsfdt == fsfd_target::fd || (fsfdt == fsfd_target::fd_path && empty_path && (flags & AT_EMPTY_PATH)))
++		return error_of(syscall6(SYS_FSTAT, fd, (long)statbuf));
++
++	if (fsfdt == fsfd_target::path || (fsfdt == fsfd_target::fd_path && (fd == AT_FDCWD || path[0] == '/'))) {
++		long n = flags & AT_SYMLINK_NOFOLLOW ? SYS_LSTAT : SYS_STAT;
++		return error_of(syscall6(n, (long)path, (long)statbuf));
++	}
++	return ENOSYS;
++}
++
++int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
++	return sysdep<Open>(path, O_DIRECTORY, 0, handle);
++}
++
++int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, size_t *bytes_read) {
++	long n = syscall6(SYS_GETDENTS64, handle, (long)buffer, max_size);
++	if (int e = error_of(n))
++		return e;
++	*bytes_read = n;
++	return 0;
++}
++
++// fds have no flags yet so O_CLOEXEC is dropped
++int Sysdeps<Dup>::operator()(int fd, int, int *newfd) {
++	long n = syscall6(SYS_DUP, fd);
++	if (int e = error_of(n))
++		return e;
++	*newfd = n;
++	return 0;
++}
++
++int Sysdeps<Dup2>::operator()(int fd, int, int newfd) {
++	return error_of(syscall6(SYS_DUP2, fd, newfd));
++}
++
++int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *result) {
++	long n = syscall6(SYS_IOCTL, fd, request, (long)arg);
++	if (int e = error_of(n))
++		return e;
++	if (result)
++		*result = n;
++	return 0;
++}
++
++// the kernel fills the linux termios which is the start of this one
++int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
++	return error_of(syscall6(SYS_IOCTL, fd, TCGETS, (long)attr));
++}
++
++int Sysdeps<Tcsetattr>::operator()(int fd, int optional_action, const struct termios *attr) {
++	long request;
++	if (optional_action == TCSANOW)
++		request = TCSETS;
++	else if (optional_action == TCSADRAIN)
++		request = TCSETSW;
++	else if (optional_action == TCSAFLUSH)
++		request = TCSETSF;
++	else
++		return EINVAL;
++	return error_of(syscall6(SYS_IOCTL, fd, request, (long)attr));
++}
++
++pid_t Sysdeps<GetPid>::operator()() {
++	return syscall6(SYS_GETPID);
++}
++
++pid_t Sysdeps<GetPpid>::operator()() {
++	return syscall6(SYS_GETPPID);
++}
++
++uid_t Sysdeps<GetUid>::operator()() {
++	return syscall6(SYS_GETUID);
++}
++
++uid_t Sysdeps<GetEuid>::operator()() {
++	return syscall6(SYS_GETEUID);
++}
++
++gid_t Sysdeps<GetGid>::operator()() {
++	return syscall6(SYS_GETGID);
++}
++
++gid_t Sysdeps<GetEgid>::operator()() {
++	return syscall6(SYS_GETEGID);
 +}
 +
 +} // namespace mlibc

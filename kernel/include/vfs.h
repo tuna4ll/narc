@@ -22,6 +22,7 @@ struct vnode_ops {
     int64_t (*write)(struct vnode *node, uint64_t offset, const char *buf, uint64_t len);
     struct vnode *(*lookup)(struct vnode *dir, const char *name);
     struct vnode *(*readdir)(struct vnode *dir, uint64_t index);
+    int64_t (*ioctl)(struct vnode *node, uint64_t request, uint64_t arg);
 };
 
 struct vnode {

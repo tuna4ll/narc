@@ -1,7 +1,7 @@
 #! /bin/sh
 
 from_source=mlibc
-revision=1
+revision=2
 
 configure() {
     meson_configure \

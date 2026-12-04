@@ -1,7 +1,7 @@
 #include <stdint.h>
 
 #include "devfs.h"
-#include "keyboard.h"
+#include "tty.h"
 #include "terminal.h"
 
 #define DEVFS_NODES 2
@@ -12,13 +12,7 @@ static int64_t console_read(struct vnode *node, uint64_t offset, char *buf, uint
     (void)node;
     (void)offset;
 
-    uint64_t n = 0;
-    while (n < len && keyboard_read_char(&buf[n]))
-        n++;
-
-    if (n == 0 && len > 0)
-        return VFS_AGAIN;
-    return n;
+    return tty_read(buf, len);
 }
 
 static int64_t console_write(struct vnode *node, uint64_t offset, const char *buf, uint64_t len) {
@@ -28,6 +22,11 @@ static int64_t console_write(struct vnode *node, uint64_t offset, const char *bu
     for (uint64_t i = 0; i < len; i++)
         terminal_putchar(buf[i]);
     return len;
+}
+
+static int64_t console_ioctl(struct vnode *node, uint64_t request, uint64_t arg) {
+    (void)node;
+    return tty_ioctl(request, arg);
 }
 
 static struct vnode *devfs_lookup(struct vnode *dir, const char *name) {
@@ -46,6 +45,7 @@ static const struct vnode_ops dir_ops = {
 static const struct vnode_ops console_ops = {
     .read = console_read,
     .write = console_write,
+    .ioctl = console_ioctl,
 };
 
 static struct vnode nodes[DEVFS_NODES] = {

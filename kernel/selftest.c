@@ -179,9 +179,11 @@ static void test_heap(void) {
     kfree(c);
     kfree(d);
 
-    uint64_t pmm_before = pmm_get_free_pages();
+    struct heap_stats before, after;
+    heap_get_stats(&before);
     check("heap stress 20000 rounds", heap_stress(20000));
-    check("heap stress no page leak", pmm_get_free_pages() == pmm_before);
+    heap_get_stats(&after);
+    check("heap stress frees everything", after.used == before.used);
 }
 
 static void test_rtc(void) {

@@ -268,6 +268,11 @@ static void put(char c) {
     draw_cursor(true);
 }
 
+void terminal_size(uint64_t *cols, uint64_t *rows) {
+    *cols = term.cols;
+    *rows = term.rows;
+}
+
 void terminal_putchar(char c) {
     uint64_t flags = irq_save();
 

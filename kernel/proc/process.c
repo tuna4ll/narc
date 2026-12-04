@@ -547,7 +547,6 @@ void process_interrupt(void) {
 
         if (parent != NULL && parent->state == PROC_WAITING && parent->wait_pid == p->pid
             && p->state != PROC_WAITING) {
-            kprint("^C\n");
             process_kill(p, -2);
         }
     }
@@ -571,6 +570,43 @@ int process_open(const char *path) {
         }
     }
     return -EMFILE;
+}
+
+int process_resolve(const char *path, struct vnode **node) {
+    char abs[VFS_PATH_MAX];
+    if (!absolute_path(cwd(), path, abs))
+        return -ENAMETOOLONG;
+
+    *node = vfs_lookup(abs);
+    return *node != NULL ? 0 : -ENOENT;
+}
+
+// shortcut: the copy has its own offset unlike linux where both share one, upgrade with fork
+int process_dup(int fd, int newfd) {
+    struct file *f = process_file(fd);
+    if (f == NULL)
+        return -EBADF;
+
+    if (newfd < 0) {
+        for (newfd = 0; newfd < MAX_FILES && current->files[newfd].node != NULL; newfd++)
+            ;
+        if (newfd == MAX_FILES)
+            return -EMFILE;
+    } else if (newfd >= MAX_FILES) {
+        return -EBADF;
+    }
+
+    if (newfd != fd)
+        current->files[newfd] = *f;
+    return newfd;
+}
+
+int process_getpid(void) {
+    return current->pid;
+}
+
+int process_getppid(void) {
+    return current->parent != NULL ? current->parent->pid : 0;
 }
 
 struct file *process_file(int fd) {

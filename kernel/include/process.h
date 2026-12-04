@@ -66,6 +66,10 @@ void process_interrupt(void);
 
 int process_open(const char *path);
 struct file *process_file(int fd);
+int process_resolve(const char *path, struct vnode **node);
+int process_dup(int fd, int newfd);
+int process_getpid(void);
+int process_getppid(void);
 int process_close(int fd);
 int process_chdir(const char *path);
 const char *process_cwd(void);

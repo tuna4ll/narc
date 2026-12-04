@@ -9,25 +9,37 @@
 #include "mem.h"
 #include "errno.h"
 #include "rtc.h"
+#include "pmm.h"
 
 #define SYS_READ    0
 #define SYS_WRITE   1
 #define SYS_OPEN    2
 #define SYS_CLOSE   3
+#define SYS_STAT    4
+#define SYS_FSTAT   5
+#define SYS_LSTAT   6
 #define SYS_LSEEK   8
 #define SYS_MMAP    9
 #define SYS_MUNMAP  11
 #define SYS_IOCTL   16
 #define SYS_YIELD   24
+#define SYS_DUP     32
+#define SYS_DUP2    33
 #define SYS_SLEEP   35
+#define SYS_GETPID  39
 #define SYS_SPAWN   59
 #define SYS_EXIT    60
 #define SYS_WAIT    61
 #define SYS_GETCWD  79
 #define SYS_CHDIR   80
-#define SYS_READDIR 89
+#define SYS_GETUID  102
+#define SYS_GETGID  104
+#define SYS_GETEUID 107
+#define SYS_GETEGID 108
+#define SYS_GETPPID 110
 #define SYS_ARCH_PRCTL 158
 #define SYS_FUTEX   202
+#define SYS_GETDENTS64 217
 #define SYS_CLOCK_GETTIME 228
 
 #define IO_MAX 4096
@@ -43,7 +55,17 @@
 #define SEEK_CUR 1
 #define SEEK_END 2
 
-#define TCGETS 0x5401
+#define O_DIRECTORY 0200000
+
+#define S_IFCHR 0020000
+#define S_IFDIR 0040000
+#define S_IFREG 0100000
+
+#define DT_CHR 2
+#define DT_DIR 4
+#define DT_REG 8
+
+#define CONSOLE_RDEV ((5 << 8) | 1)
 
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
@@ -106,43 +128,6 @@ static uint64_t sys_write(struct interrupt_frame *regs) {
     return (uint64_t)regs;
 }
 
-// the offset of a dir fd is the index of the next entry
-static uint64_t sys_readdir(struct interrupt_frame *regs) {
-    struct file *file = process_file((int)regs->rdi);
-    char *buf = (char *)regs->rsi;
-    uint64_t len = regs->rdx;
-
-    int64_t err = 0;
-    if (file == NULL)
-        err = -EBADF;
-    else if (file->node->type != VFS_DIR)
-        err = -ENOTDIR;
-    else if (len == 0 || len > IO_MAX)
-        err = -EINVAL;
-    else if (!vmm_user_ok(regs->rsi, len, true))
-        err = -EFAULT;
-
-    if (err != 0) {
-        regs->rax = err;
-        return (uint64_t)regs;
-    }
-
-    struct vnode *child = vfs_child(file->node, file->offset);
-    if (child == NULL) {
-        regs->rax = 0;
-        return (uint64_t)regs;
-    }
-
-    uint64_t n = 0;
-    for (; n < len - 1 && child->name[n] != '\0'; n++)
-        buf[n] = child->name[n];
-    buf[n] = '\0';
-
-    file->offset++;
-    regs->rax = n;
-    return (uint64_t)regs;
-}
-
 static int64_t sys_lseek(int fd, int64_t offset, int whence) {
     struct file *file = process_file(fd);
     if (file == NULL)
@@ -167,20 +152,160 @@ static int64_t sys_lseek(int fd, int64_t offset, int whence) {
     return file->offset;
 }
 
-// only tcgets for isatty and the termios content is not filled yet
-static int64_t sys_ioctl(int fd, uint64_t request) {
+static int64_t sys_ioctl(int fd, uint64_t request, uint64_t arg) {
     struct file *file = process_file(fd);
     if (file == NULL)
         return -EBADF;
-    if (request != TCGETS || !file->node->tty)
+    if (file->node->ops->ioctl == NULL)
         return -ENOTTY;
-    return 0;
+    return file->node->ops->ioctl(file->node, request, arg);
+}
+
+static int64_t sys_open(uint64_t user_path, uint64_t flags) {
+    char path[VFS_PATH_MAX];
+    if (!copy_user_string(user_path, path, sizeof(path)))
+        return -EFAULT;
+
+    int fd = process_open(path);
+    if (fd >= 0 && (flags & O_DIRECTORY) && process_file(fd)->node->type != VFS_DIR) {
+        process_close(fd);
+        return -ENOTDIR;
+    }
+    return fd;
 }
 
 struct timespec {
     int64_t sec;
     int64_t nsec;
 };
+
+struct stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint64_t st_nlink;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t pad0;
+    uint64_t st_rdev;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;
+    struct timespec st_atime;
+    struct timespec st_mtime;
+    struct timespec st_ctime;
+    int64_t reserved[3];
+};
+
+// nodes never move so the address works as an inode number
+static uint64_t inode_of(struct vnode *node) {
+    return (uint64_t)node >> 4;
+}
+
+static int64_t fill_stat(struct vnode *node, uint64_t user_stat) {
+    if (!vmm_user_ok(user_stat, sizeof(struct stat), true))
+        return -EFAULT;
+
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    st.st_ino = inode_of(node);
+    st.st_nlink = node->type == VFS_DIR ? 2 : 1;
+    st.st_size = node->size;
+    st.st_blksize = PAGE_SIZE;
+    st.st_blocks = (node->size + 511) / 512;
+
+    if (node->type == VFS_DIR) {
+        st.st_mode = S_IFDIR | 0755;
+    } else if (node->tty) {
+        st.st_mode = S_IFCHR | 0620;
+        st.st_rdev = CONSOLE_RDEV;
+    } else {
+        st.st_mode = S_IFREG | 0755;
+    }
+
+    memcpy((void *)user_stat, &st, sizeof(st));
+    return 0;
+}
+
+// there are no symlinks so lstat is the same as stat
+static int64_t sys_stat(uint64_t user_path, uint64_t user_stat) {
+    char path[VFS_PATH_MAX];
+    if (!copy_user_string(user_path, path, sizeof(path)))
+        return -EFAULT;
+
+    struct vnode *node;
+    int err = process_resolve(path, &node);
+    return err < 0 ? err : fill_stat(node, user_stat);
+}
+
+static int64_t sys_fstat(int fd, uint64_t user_stat) {
+    struct file *file = process_file(fd);
+    return file != NULL ? fill_stat(file->node, user_stat) : -EBADF;
+}
+
+struct dirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[];
+} __attribute__((packed));
+
+static uint8_t dirent_type(struct vnode *node) {
+    if (node->type == VFS_DIR)
+        return DT_DIR;
+    return node->tty ? DT_CHR : DT_REG;
+}
+
+// the offset of a dir fd is the index of the next entry and the first two are dot and dotdot
+static int64_t sys_getdents64(int fd, uint64_t user_buf, uint64_t len) {
+    struct file *file = process_file(fd);
+    if (file == NULL)
+        return -EBADF;
+    if (file->node->type != VFS_DIR)
+        return -ENOTDIR;
+    if (!vmm_user_ok(user_buf, len, true))
+        return -EFAULT;
+
+    uint64_t used = 0;
+    for (;;) {
+        struct vnode *dir = file->node;
+        struct vnode *node;
+        const char *name;
+
+        if (file->offset == 0) {
+            node = dir;
+            name = ".";
+        } else if (file->offset == 1) {
+            node = dir->parent != NULL ? dir->parent : dir;
+            name = "..";
+        } else {
+            node = vfs_child(dir, file->offset - 2);
+            if (node == NULL)
+                break;
+            name = node->name;
+        }
+
+        uint64_t name_len = strlen(name);
+        uint64_t reclen = (sizeof(struct dirent64) + name_len + 1 + 7) & ~7ull;
+        if (used + reclen > len) {
+            if (used == 0)
+                return -EINVAL;
+            break;
+        }
+
+        struct dirent64 *d = (struct dirent64 *)(user_buf + used);
+        d->d_ino = inode_of(node);
+        d->d_off = file->offset + 1;
+        d->d_reclen = reclen;
+        d->d_type = dirent_type(node);
+        memcpy(d->d_name, name, name_len + 1);
+
+        used += reclen;
+        file->offset++;
+    }
+    return used;
+}
 
 static int64_t sys_clock_gettime(int clock, uint64_t user_ts) {
     if (!vmm_user_ok(user_ts, sizeof(struct timespec), true))
@@ -222,8 +347,23 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
     } else if (regs->rax == SYS_WRITE) {
         return sys_write(regs);
     } else if (regs->rax == SYS_OPEN) {
-        char path[VFS_PATH_MAX];
-        regs->rax = copy_user_string(regs->rdi, path, sizeof(path)) ? process_open(path) : -EFAULT;
+        regs->rax = sys_open(regs->rdi, regs->rsi);
+    } else if (regs->rax == SYS_STAT || regs->rax == SYS_LSTAT) {
+        regs->rax = sys_stat(regs->rdi, regs->rsi);
+    } else if (regs->rax == SYS_FSTAT) {
+        regs->rax = sys_fstat((int)regs->rdi, regs->rsi);
+    } else if (regs->rax == SYS_GETDENTS64) {
+        regs->rax = sys_getdents64((int)regs->rdi, regs->rsi, regs->rdx);
+    } else if (regs->rax == SYS_DUP) {
+        regs->rax = process_dup((int)regs->rdi, -1);
+    } else if (regs->rax == SYS_DUP2) {
+        regs->rax = process_dup((int)regs->rdi, (int)regs->rsi);
+    } else if (regs->rax == SYS_GETPID) {
+        regs->rax = process_getpid();
+    } else if (regs->rax == SYS_GETPPID) {
+        regs->rax = process_getppid();
+    } else if (regs->rax == SYS_GETUID || regs->rax == SYS_GETGID || regs->rax == SYS_GETEUID || regs->rax == SYS_GETEGID) {
+        regs->rax = 0;
     } else if (regs->rax == SYS_CLOSE) {
         regs->rax = process_close((int)regs->rdi);
     } else if (regs->rax == SYS_MMAP) {
@@ -238,7 +378,7 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
     } else if (regs->rax == SYS_LSEEK) {
         regs->rax = sys_lseek((int)regs->rdi, (int64_t)regs->rsi, (int)regs->rdx);
     } else if (regs->rax == SYS_IOCTL) {
-        regs->rax = sys_ioctl((int)regs->rdi, regs->rsi);
+        regs->rax = sys_ioctl((int)regs->rdi, regs->rsi, regs->rdx);
     } else if (regs->rax == SYS_CLOCK_GETTIME) {
         regs->rax = sys_clock_gettime((int)regs->rdi, regs->rsi);
     } else if (regs->rax == SYS_FUTEX) {
@@ -261,8 +401,6 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
 
         memcpy((char *)regs->rdi, dir, len + 1);
         regs->rax = len;
-    } else if (regs->rax == SYS_READDIR) {
-        return sys_readdir(regs);
     } else if (regs->rax == SYS_YIELD) {
         regs->rax = 0;
         return schedule((uint64_t)regs);
