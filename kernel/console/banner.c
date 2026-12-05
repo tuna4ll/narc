@@ -10,7 +10,7 @@
 #define ART_WIDTH 56
 #define ART_ROWS 28
 #define INFO_TOP 8
-#define HALF_BLOCK 0xDF
+#define HALF_BLOCK "\xE2\x96\x80"
 
 static const char *const art_top[ART_ROWS] = {
     "00000000000000000000000000000888800000000000000000000000",
@@ -74,7 +74,12 @@ static const char *const art_bottom[ART_ROWS] = {
     "00000000000000000000000000000000000008888880000000000000",
 };
 
-#define LABEL "\033[93m%-9s\033[0m"
+#define LABEL "\033[94m%-9s\033[0m"
+
+static const uint32_t art_rgb[16] = {
+    [0] = 0x161616, [3] = 0xA0622D, [7] = 0xC6C6C6, [8] = 0x525252,
+    [9] = 0xFA4D56, [11] = 0xF1C21B, [15] = 0xF4F4F4,
+};
 
 static void put_str(const char *s) {
     while (*s)
@@ -82,12 +87,9 @@ static void put_str(const char *s) {
 }
 
 static void put_colors(int fg, int bg) {
-    put_str("\033[");
-    terminal_putchar(fg < 8 ? '3' : '9');
-    terminal_putchar('0' + (fg & 7));
-    put_str(bg < 8 ? ";4" : ";10");
-    terminal_putchar('0' + (bg & 7));
-    terminal_putchar('m');
+    uint32_t f = art_rgb[fg];
+    uint32_t b = art_rgb[bg];
+    kprint_plain("\033[38;2;%u;%u;%u;48;2;%u;%u;%um", f >> 16, (f >> 8) & 0xFF, f & 0xFF, b >> 16, (b >> 8) & 0xFF, b & 0xFF);
 }
 
 static int hex(char c) {
@@ -109,10 +111,10 @@ static void info(int line, const struct boot_info *boot, const struct rtc_time *
 
     switch (line) {
     case 0:
-        kprint_plain("\033[93mnarcito\033[0m@\033[93mnarc\033[0m");
+        kprint_plain("\033[94mnarcito\033[0m@\033[94mnarc\033[0m");
         break;
     case 1:
-        kprint_plain("------------");
+        kprint_plain("\033[90m------------\033[0m");
         break;
     case 2:
         kprint_plain(LABEL "narc x86_64", "kernel");
@@ -169,7 +171,7 @@ void banner_print(const struct boot_info *boot) {
                 fg = top;
                 bg = bottom;
             }
-            terminal_putchar((char)HALF_BLOCK);
+            put_str(HALF_BLOCK);
         }
         put_str("\033[0m");
 

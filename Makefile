@@ -10,11 +10,12 @@ KDIR ?= $(BUILD)
 # deps, fetched into build/
 LIMINE_VERSION := 12.9.6
 LIMINE_URL := https://github.com/limine-bootloader/limine/releases/download/v$(LIMINE_VERSION)/limine-$(LIMINE_VERSION).tar.gz
-FONT_URL := https://raw.githubusercontent.com/legionus/kbd/v2.10.0/data/consolefonts/default8x16.psfu
+PLEX_URL := https://raw.githubusercontent.com/IBM/plex/v6.4.0/IBM-Plex-Mono/fonts/complete/ttf/IBMPlexMono-Regular.ttf
 
 LIMINE_DIR := $(BUILD)/limine-$(LIMINE_VERSION)
 LIMINE_BIN := $(LIMINE_DIR)/bin
-FONT := $(BUILD)/default8x16.psfu
+PLEX_TTF := $(BUILD)/IBMPlexMono-Regular.ttf
+FONT := $(BUILD)/plexmono.font
 DEPS_STAMPS := $(LIMINE_DIR)/configure $(FONT)
 
 # for run-uefi
@@ -59,9 +60,12 @@ $(LIMINE_DIR)/configure:
 	rm $(BUILD)/limine-$(LIMINE_VERSION).tar.gz
 	@touch $@
 
-$(FONT):
+$(PLEX_TTF):
 	@mkdir -p $(BUILD)
-	$(CURL) -fL -o $@ $(FONT_URL)
+	$(CURL) -fL -o $@ $(PLEX_URL)
+
+$(FONT): tools/mkfont.py $(PLEX_TTF)
+	python3 tools/mkfont.py $(PLEX_TTF) $@
 
 # x86_64 only, needs nasm and mtools
 $(LIMINE_BIN)/limine: | $(LIMINE_DIR)/configure

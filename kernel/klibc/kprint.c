@@ -6,25 +6,47 @@
 #include "terminal.h"
 #include "cpu.h"
 #include "pit.h"
+#include "serial.h"
 
-#define COLOR_STAMP "\033[90m"
 #define COLOR_PREFIX "\033[94m"
 #define COLOR_PANIC "\033[91m"
 #define COLOR_RESET "\033[0m"
+#define PREFIX_WIDTH 10
 
 static bool line_start = true;
 static bool in_prefix = false;
+static bool skip_space = false;
 static bool plain = false;
-
-static void put_number(uint64_t n, unsigned base, bool upper, bool negative,
-                       int width, bool left, char pad);
+static int prefix_len;
 
 static void put_raw(const char *s) {
     while (*s)
         terminal_putchar(*s++);
 }
 
-// every line starts with the uptime and the first word is the subsystem like in dmesg
+static void put_stamp(void) {
+    char stamp[] = "[    0.000000] ";
+    uint64_t us = pit_uptime_us();
+    uint64_t secs = us / 1000000;
+    uint64_t micros = us % 1000000;
+
+    for (int i = 12; i >= 7; i--, micros /= 10)
+        stamp[i] = '0' + micros % 10;
+    for (int i = 5; i >= 1; i--, secs /= 10) {
+        stamp[i] = '0' + secs % 10;
+        if (secs < 10)
+            break;
+    }
+
+    for (const char *c = stamp; *c; c++)
+        serial_putchar(*c);
+}
+
+static void end_prefix(void) {
+    in_prefix = false;
+    put_raw(COLOR_RESET);
+}
+
 static void put(char c) {
     if (plain) {
         terminal_putchar(c);
@@ -33,25 +55,32 @@ static void put(char c) {
 
     if (line_start) {
         line_start = false;
-        uint64_t us = pit_uptime_us();
-        put_raw(COLOR_STAMP "[");
-        put_number(us / 1000000, 10, false, false, 5, false, ' ');
-        terminal_putchar('.');
-        put_number(us % 1000000, 10, false, false, 6, false, '0');
-        put_raw("]" COLOR_RESET " " COLOR_PREFIX);
+        put_stamp();
+        put_raw(COLOR_PREFIX);
         in_prefix = true;
+        prefix_len = 0;
     }
 
-    if (in_prefix && (c == ' ' || c == '\n')) {
-        in_prefix = false;
-        put_raw(COLOR_RESET);
+    if (skip_space) {
+        skip_space = false;
+        if (c == ' ')
+            return;
     }
-    terminal_putchar(c);
+
     if (in_prefix && c == ':') {
-        in_prefix = false;
-        put_raw(COLOR_RESET);
+        end_prefix();
+        for (int i = prefix_len; i < PREFIX_WIDTH; i++)
+            terminal_putchar(' ');
+        skip_space = true;
+        return;
     }
 
+    if (in_prefix && (c == ' ' || c == '\n'))
+        end_prefix();
+    else if (in_prefix)
+        prefix_len++;
+
+    terminal_putchar(c);
     if (c == '\n')
         line_start = true;
 }
@@ -171,19 +200,23 @@ static void vkprint(const char *fmt, va_list ap) {
 }
 
 void kprint(const char *fmt, ...) {
+    uint64_t flags = irq_save();
     va_list ap;
     va_start(ap, fmt);
     vkprint(fmt, ap);
     va_end(ap);
+    irq_restore(flags);
 }
 
 void kprint_plain(const char *fmt, ...) {
     va_list ap;
+    uint64_t flags = irq_save();
     va_start(ap, fmt);
     plain = true;
     vkprint(fmt, ap);
     plain = false;
     va_end(ap);
+    irq_restore(flags);
 }
 
 void panic(const char *fmt, ...) {

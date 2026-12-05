@@ -7,6 +7,7 @@
 #include "vmm.h"
 #include "mem.h"
 #include "errno.h"
+#include "cpu.h"
 
 #define TCGETS     0x5401
 #define TCSETS     0x5402
@@ -178,17 +179,6 @@ void tty_input(char c) {
         push_input(c);
     }
     process_wake_readers();
-}
-
-static uint64_t irq_save(void) {
-    uint64_t flags;
-    __asm__ volatile ("pushfq\n pop %0\n cli" : "=r"(flags) : : "memory");
-    return flags;
-}
-
-static void irq_restore(uint64_t flags) {
-    if (flags & 0x200)
-        __asm__ volatile ("sti" : : : "memory");
 }
 
 int64_t tty_read(char *buf, uint64_t len) {
