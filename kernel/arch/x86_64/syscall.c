@@ -10,6 +10,7 @@
 #include "errno.h"
 #include "rtc.h"
 #include "pmm.h"
+#include "pipe.h"
 
 #define SYS_READ    0
 #define SYS_WRITE   1
@@ -22,14 +23,18 @@
 #define SYS_MMAP    9
 #define SYS_MUNMAP  11
 #define SYS_IOCTL   16
+#define SYS_PIPE    22
 #define SYS_YIELD   24
 #define SYS_DUP     32
 #define SYS_DUP2    33
-#define SYS_SLEEP   35
+#define SYS_NANOSLEEP 35
 #define SYS_GETPID  39
-#define SYS_SPAWN   59
+#define SYS_FORK    57
+#define SYS_VFORK   58
+#define SYS_EXECVE  59
 #define SYS_EXIT    60
-#define SYS_WAIT    61
+#define SYS_WAIT4   61
+#define SYS_FCNTL   72
 #define SYS_GETCWD  79
 #define SYS_CHDIR   80
 #define SYS_GETUID  102
@@ -41,6 +46,9 @@
 #define SYS_FUTEX   202
 #define SYS_GETDENTS64 217
 #define SYS_CLOCK_GETTIME 228
+#define SYS_EXIT_GROUP 231
+#define SYS_DUP3    292
+#define SYS_PIPE2   293
 
 #define IO_MAX 4096
 #define INT80_LENGTH 2
@@ -55,12 +63,27 @@
 #define SEEK_CUR 1
 #define SEEK_END 2
 
+#define O_WRONLY    1
+#define O_NONBLOCK  04000
+#define O_APPEND    02000
 #define O_DIRECTORY 0200000
+#define O_CLOEXEC   02000000
 
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD_CLOEXEC 1030
+
+#define WNOHANG 1
+
+#define S_IFIFO 0010000
 #define S_IFCHR 0020000
 #define S_IFDIR 0040000
 #define S_IFREG 0100000
 
+#define DT_FIFO 1
 #define DT_CHR 2
 #define DT_DIR 4
 #define DT_REG 8
@@ -70,6 +93,8 @@
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 #define FUTEX_PRIVATE_FLAG 128
+
+#define RUSAGE_SIZE 144
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
@@ -98,8 +123,7 @@ static uint64_t sys_read(struct interrupt_frame *regs) {
 
     int64_t n = vfs_read(file->node, file->offset, buf, len);
 
-    // run the int again once a key arrives
-    if (n == VFS_AGAIN) {
+    if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
         process_block_read();
         regs->rip -= INT80_LENGTH;
         return schedule((uint64_t)regs);
@@ -122,6 +146,13 @@ static uint64_t sys_write(struct interrupt_frame *regs) {
     }
 
     int64_t n = vfs_write(file->node, file->offset, buf, len);
+
+    if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
+        process_block_read();
+        regs->rip -= INT80_LENGTH;
+        return schedule((uint64_t)regs);
+    }
+
     if (n > 0)
         file->offset += n;
     regs->rax = n;
@@ -132,7 +163,7 @@ static int64_t sys_lseek(int fd, int64_t offset, int whence) {
     struct file *file = process_file(fd);
     if (file == NULL)
         return -EBADF;
-    if (file->node->tty)
+    if (file->node->tty || file->node->fifo)
         return -ESPIPE;
 
     int64_t base;
@@ -166,7 +197,7 @@ static int64_t sys_open(uint64_t user_path, uint64_t flags) {
     if (!copy_user_string(user_path, path, sizeof(path)))
         return -EFAULT;
 
-    int fd = process_open(path);
+    int fd = process_open(path, flags);
     if (fd >= 0 && (flags & O_DIRECTORY) && process_file(fd)->node->type != VFS_DIR) {
         process_close(fd);
         return -ENOTDIR;
@@ -219,6 +250,8 @@ static int64_t fill_stat(struct vnode *node, uint64_t user_stat) {
     } else if (node->tty) {
         st.st_mode = S_IFCHR | 0620;
         st.st_rdev = CONSOLE_RDEV;
+    } else if (node->fifo) {
+        st.st_mode = S_IFIFO | 0600;
     } else {
         st.st_mode = S_IFREG | 0755;
     }
@@ -254,6 +287,8 @@ struct dirent64 {
 static uint8_t dirent_type(struct vnode *node) {
     if (node->type == VFS_DIR)
         return DT_DIR;
+    if (node->fifo)
+        return DT_FIFO;
     return node->tty ? DT_CHR : DT_REG;
 }
 
@@ -341,6 +376,117 @@ static int64_t sys_futex(uint64_t addr, int op, int value) {
     return -ENOSYS;
 }
 
+static int64_t sys_pipe2(uint64_t user_fds, int flags) {
+    if (!vmm_user_ok(user_fds, 2 * sizeof(int), true))
+        return -EFAULT;
+    if (flags & ~(O_CLOEXEC | O_NONBLOCK))
+        return -EINVAL;
+
+    struct vnode *read_end, *write_end;
+    if (!pipe_create(&read_end, &write_end))
+        return -ENOMEM;
+
+    int fds[2];
+    fds[0] = process_install(read_end, flags, 0);
+    fds[1] = fds[0] < 0 ? fds[0] : process_install(write_end, flags | O_WRONLY, 0);
+
+    if (fds[1] < 0) {
+        if (fds[0] >= 0)
+            process_close(fds[0]);
+        else
+            read_end->ops->release(read_end);
+        write_end->ops->release(write_end);
+        return fds[1];
+    }
+
+    memcpy((void *)user_fds, fds, sizeof(fds));
+    return 0;
+}
+
+static int64_t sys_fcntl(int fd, int cmd, uint64_t arg) {
+    struct file *file = process_file(fd);
+    if (file == NULL)
+        return -EBADF;
+
+    switch (cmd) {
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC: {
+        int newfd = process_dup(fd, -1, (int)arg);
+        if (newfd >= 0 && cmd == F_DUPFD_CLOEXEC)
+            process_set_fd_flags(newfd, FD_CLOEXEC);
+        return newfd;
+    }
+    case F_GETFD:
+        return process_get_fd_flags(fd);
+    case F_SETFD:
+        return process_set_fd_flags(fd, (int)arg);
+    case F_GETFL:
+        return file->flags;
+    case F_SETFL:
+        file->flags = (file->flags & ~(O_NONBLOCK | O_APPEND)) | ((int)arg & (O_NONBLOCK | O_APPEND));
+        return 0;
+    }
+    return -EINVAL;
+}
+
+static int64_t sys_dup3(int fd, int newfd, int flags) {
+    if (fd == newfd || (flags & ~O_CLOEXEC))
+        return -EINVAL;
+    if (newfd < 0)
+        return -EBADF;
+
+    int r = process_dup(fd, newfd, 0);
+    if (r >= 0 && (flags & O_CLOEXEC))
+        process_set_fd_flags(r, FD_CLOEXEC);
+    return r;
+}
+
+static int64_t sys_execve(struct interrupt_frame *regs) {
+    char path[VFS_PATH_MAX];
+    if (!copy_user_string(regs->rdi, path, sizeof(path)))
+        return -EFAULT;
+    return process_execve(path, regs->rsi, regs->rdx, regs);
+}
+
+static uint64_t sys_wait4(struct interrupt_frame *regs) {
+    uint64_t user_status = regs->rsi;
+    uint64_t user_rusage = regs->r10;
+    if ((user_status != 0 && !vmm_user_ok(user_status, sizeof(int), true))
+        || (user_rusage != 0 && !vmm_user_ok(user_rusage, RUSAGE_SIZE, true))) {
+        regs->rax = -EFAULT;
+        return (uint64_t)regs;
+    }
+
+    int status = 0;
+    bool block = !(regs->rdx & WNOHANG);
+    int pid = process_wait((int)regs->rdi, &status, block);
+
+    if (pid == 0 && block) {
+        regs->rip -= INT80_LENGTH;
+        return schedule((uint64_t)regs);
+    }
+
+    if (pid > 0 && user_status != 0)
+        *(int *)user_status = status;
+    if (pid > 0 && user_rusage != 0)
+        memset((void *)user_rusage, 0, RUSAGE_SIZE);
+    regs->rax = pid;
+    return (uint64_t)regs;
+}
+
+static int64_t sys_nanosleep(uint64_t user_ts) {
+    if (!vmm_user_ok(user_ts, sizeof(struct timespec), false))
+        return -EFAULT;
+
+    struct timespec ts;
+    memcpy(&ts, (const void *)user_ts, sizeof(ts));
+    if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000)
+        return -EINVAL;
+
+    process_sleep(ts.sec * 1000 + ts.nsec / 1000000);
+    return 0;
+}
+
 uint64_t syscall_handler(struct interrupt_frame *regs) {
     if (regs->rax == SYS_READ) {
         return sys_read(regs);
@@ -355,9 +501,21 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
     } else if (regs->rax == SYS_GETDENTS64) {
         regs->rax = sys_getdents64((int)regs->rdi, regs->rsi, regs->rdx);
     } else if (regs->rax == SYS_DUP) {
-        regs->rax = process_dup((int)regs->rdi, -1);
+        regs->rax = process_dup((int)regs->rdi, -1, 0);
     } else if (regs->rax == SYS_DUP2) {
-        regs->rax = process_dup((int)regs->rdi, (int)regs->rsi);
+        regs->rax = process_dup((int)regs->rdi, (int)regs->rsi, 0);
+    } else if (regs->rax == SYS_DUP3) {
+        regs->rax = sys_dup3((int)regs->rdi, (int)regs->rsi, (int)regs->rdx);
+    } else if (regs->rax == SYS_PIPE || regs->rax == SYS_PIPE2) {
+        regs->rax = sys_pipe2(regs->rdi, regs->rax == SYS_PIPE ? 0 : (int)regs->rsi);
+    } else if (regs->rax == SYS_FCNTL) {
+        regs->rax = sys_fcntl((int)regs->rdi, (int)regs->rsi, regs->rdx);
+    } else if (regs->rax == SYS_FORK || regs->rax == SYS_VFORK) {
+        regs->rax = process_fork(regs);
+    } else if (regs->rax == SYS_EXECVE) {
+        int64_t r = sys_execve(regs);
+        if (r < 0)
+            regs->rax = r;
     } else if (regs->rax == SYS_GETPID) {
         regs->rax = process_getpid();
     } else if (regs->rax == SYS_GETPPID) {
@@ -404,33 +562,16 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
     } else if (regs->rax == SYS_YIELD) {
         regs->rax = 0;
         return schedule((uint64_t)regs);
-    } else if (regs->rax == SYS_EXIT) {
-        process_exit((int)regs->rdi);
+    } else if (regs->rax == SYS_EXIT || regs->rax == SYS_EXIT_GROUP) {
+        process_exit(EXIT_STATUS((int)regs->rdi));
         return schedule((uint64_t)regs);
-    } else if (regs->rax == SYS_SLEEP) {
-        process_sleep(regs->rdi);
-        regs->rax = 0;
-        return schedule((uint64_t)regs);
-    } else if (regs->rax == SYS_SPAWN) {
-        char line[ARGS_MAX];
-        regs->rax = copy_user_string(regs->rdi, line, sizeof(line)) ? process_spawn(line) : -EFAULT;
-    } else if (regs->rax == SYS_WAIT) {
-        if (regs->rsi != 0 && !vmm_user_ok(regs->rsi, sizeof(int), true)) {
-            regs->rax = -EFAULT;
-            return (uint64_t)regs;
-        }
-
-        int exit_code;
-        int result = process_wait((int)regs->rdi, &exit_code);
-
-        if (result == 0) {
-            regs->rip -= INT80_LENGTH;
+    } else if (regs->rax == SYS_NANOSLEEP) {
+        int64_t r = sys_nanosleep(regs->rdi);
+        regs->rax = r;
+        if (r == 0)
             return schedule((uint64_t)regs);
-        }
-
-        if (result > 0 && regs->rsi != 0)
-            *(int *)regs->rsi = exit_code;
-        regs->rax = result > 0 ? regs->rdi : (uint64_t)result;
+    } else if (regs->rax == SYS_WAIT4) {
+        return sys_wait4(regs);
     } else {
         regs->rax = -ENOSYS;
     }

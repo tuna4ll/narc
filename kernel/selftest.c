@@ -203,7 +203,7 @@ static void test_rtc(void) {
 
 static void test_elf(void) {
     static const uint8_t bad_elf[64];
-    check("elf rejects a bad image", process_create("bad", sizeof("bad"), bad_elf, sizeof(bad_elf)) == NULL);
+    check("elf rejects a bad image", process_create("bad", bad_elf, sizeof(bad_elf)) == NULL);
 }
 
 void selftest_run(const struct boot_info *boot) {

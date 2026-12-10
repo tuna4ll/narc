@@ -23,6 +23,8 @@ struct vnode_ops {
     struct vnode *(*lookup)(struct vnode *dir, const char *name);
     struct vnode *(*readdir)(struct vnode *dir, uint64_t index);
     int64_t (*ioctl)(struct vnode *node, uint64_t request, uint64_t arg);
+    // called when the last description of the node is closed
+    void (*release)(struct vnode *node);
 };
 
 struct vnode {
@@ -33,6 +35,7 @@ struct vnode {
     const void *data;
     // seek makes no sense on a terminal and isatty asks for this
     bool tty;
+    bool fifo;
     // only used by in memory filesystems
     struct vnode *parent;
 };

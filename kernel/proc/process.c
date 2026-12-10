@@ -30,6 +30,8 @@
 #define AT_PAGESZ 6
 #define AT_ENTRY  9
 #define PROT_WRITE 2
+#define O_RDWR 2
+#define O_CLOEXEC 02000000
 #define PROT_EXEC 4
 #define USER_IMAGE_END USER_MMAP_BASE
 
@@ -186,29 +188,29 @@ static uint8_t *kstack_alloc(int slot) {
     return stack;
 }
 
-// args is nul separated words like hello then world
-struct process *process_create(const char *args, uint64_t args_len, const uint8_t *image, uint64_t size) {
-    if (args_len == 0 || args_len > ARGS_MAX || args[args_len - 1] != '\0')
-        return NULL;
+static struct process *free_slot(void) {
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        if (processes[i].state == PROC_UNUSED)
+            return &processes[i];
+    return NULL;
+}
 
-    struct process *p = NULL;
-    for (int i = 0; i < MAX_PROCESSES; i++) {
-        if (processes[i].state == PROC_UNUSED) {
-            p = &processes[i];
-            break;
-        }
-    }
-    if (p == NULL)
-        return NULL;
+// shortcut: arguments and environment share one page grow it when a program needs more
+static uint64_t build_space(const uint8_t *image, uint64_t size, const char *args, uint64_t args_len,
+                            int argc, int envc, uint64_t *entry, uint64_t *sp) {
+    uint64_t auxv_words = 12;
+    uint64_t words = 1 + (argc + 1) + (envc + 1) + auxv_words;
+    if (args_len + words * sizeof(uint64_t) + 16 > PAGE_SIZE)
+        return 0;
 
     uint64_t pml4 = vmm_new_address_space();
     if (pml4 == 0)
-        return NULL;
+        return 0;
 
     struct elf_info elf;
     if (!load_elf(pml4, image, size, &elf)) {
         vmm_free_address_space(pml4);
-        return NULL;
+        return 0;
     }
 
     uint64_t top_phys = 0;
@@ -216,22 +218,16 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
         uint64_t phys = map_new_page(pml4, USER_STACK_TOP - i * PAGE_SIZE, PTE_WRITE | PTE_NX);
         if (phys == 0) {
             vmm_free_address_space(pml4);
-            return NULL;
+            return 0;
         }
         if (i == 1)
             top_phys = phys;
     }
 
-    // sysv layout argc argv null envp null auxv all in the top stack page
     uint8_t *top = vmm_phys_to_virt(top_phys);
     uint64_t top_base = USER_STACK_TOP - PAGE_SIZE;
     uint64_t strings = USER_STACK_TOP - args_len;
     memcpy(top + (strings - top_base), args, args_len);
-
-    int argc = 0;
-    for (uint64_t i = 0; i < args_len; i++)
-        if (args[i] == '\0')
-            argc++;
 
     uint64_t auxv[] = {
         AT_PHDR, elf.phdr, AT_PHENT, sizeof(struct elf_segment), AT_PHNUM, elf.phnum,
@@ -241,83 +237,88 @@ struct process *process_create(const char *args, uint64_t args_len, const uint8_
     if (elf.phdr == 0)
         auxv[0] = auxv[1] = 0;
 
-    uint64_t words = 1 + (argc + 1) + 1 + sizeof(auxv) / sizeof(auxv[0]);
-    uint64_t sp = (strings - words * sizeof(uint64_t)) & ~(uint64_t)15;
-    uint64_t *vec = (uint64_t *)(top + (sp - top_base));
+    *sp = (strings - words * sizeof(uint64_t)) & ~(uint64_t)15;
+    uint64_t *vec = (uint64_t *)(top + (*sp - top_base));
     uint64_t at = strings;
 
     *vec++ = argc;
-    for (int i = 0; i < argc; i++) {
+    for (int i = 0; i < argc + envc; i++) {
         *vec++ = at;
-        while (args[at - strings] != '\0')
-            at++;
-        at++;
+        at += strlen(args + (at - strings)) + 1;
+        if (i == argc - 1)
+            *vec++ = 0;
     }
-    *vec++ = 0;
+    if (argc == 0)
+        *vec++ = 0;
     *vec++ = 0;
     memcpy(vec, auxv, sizeof(auxv));
 
+    *entry = elf.entry;
+    return pml4;
+}
+
+static void set_name(struct process *p, const char *path) {
+    const char *base = path;
+    for (const char *c = path; *c != '\0'; c++)
+        if (*c == '/')
+            base = c + 1;
+
+    int n = 0;
+    for (; n < PROC_NAME_LEN - 1 && base[n] != '\0'; n++)
+        p->name[n] = base[n];
+    p->name[n] = '\0';
+}
+
+static void enter_user(struct interrupt_frame *frame, uint64_t entry, uint64_t sp) {
+    memset(frame, 0, sizeof(*frame));
+    frame->rip = entry;
+    frame->cs = 0x23;
+    frame->rflags = 0x202;
+    frame->rsp = sp;
+    frame->ss = 0x1B;
+}
+
+struct process *process_create(const char *path, const uint8_t *image, uint64_t size) {
+    struct process *p = free_slot();
+    if (p == NULL)
+        return NULL;
+
+    uint64_t entry, sp;
+    uint64_t pml4 = build_space(image, size, path, strlen(path) + 1, 1, 0, &entry, &sp);
+    if (pml4 == 0)
+        return NULL;
+
+    struct file *console = kmalloc(sizeof(struct file));
     uint8_t *kstack = kstack_alloc(p - processes);
-    if (kstack == NULL) {
+    if (console == NULL || kstack == NULL) {
+        kfree(console);
         vmm_free_address_space(pml4);
         return NULL;
     }
 
     struct interrupt_frame *frame = (struct interrupt_frame *)(kstack + KERNEL_STACK_SIZE) - 1;
-    memset(frame, 0, sizeof(*frame));
-    frame->rip = elf.entry;
-    frame->cs = 0x23;
-    frame->rflags = 0x202;
-    frame->rsp = sp;
-    frame->ss = 0x1B;
+    enter_user(frame, entry, sp);
 
-    int n = 0;
-    for (; n < PROC_NAME_LEN - 1 && args[n] != '\0'; n++)
-        p->name[n] = args[n];
-    p->name[n] = '\0';
-
+    set_name(p, path);
     p->pid = next_pid++;
     p->pml4 = pml4;
     p->kernel_stack = kstack;
     p->rsp = (uint64_t)frame;
     p->parent = NULL;
-    p->exit_code = 0;
-    memset(p->files, 0, sizeof(p->files));
+    p->status = 0;
 
-    // stdin stdout and stderr
-    struct vnode *console = vfs_lookup("/dev/console");
+    *console = (struct file){ .node = vfs_lookup("/dev/console"), .flags = O_RDWR, .refs = 3 };
+    memset(p->files, 0, sizeof(p->files));
+    memset(p->fd_flags, 0, sizeof(p->fd_flags));
     for (int i = 0; i < 3; i++)
-        p->files[i].node = console;
+        p->files[i] = console;
 
     memcpy(p->cwd, "/", 2);
     p->mmap_next = USER_MMAP_BASE;
     p->fs_base = 0;
     cpu_init_fpu_state(p->fpu);
     p->state = PROC_READY;
-
-    kprint("proc: pid %d (%s) started\n", p->pid, p->name);
-
     return p;
-}
-
-// squeeze spaces into single nuls and return the packed length
-static uint64_t split_args(char *s) {
-    uint64_t out = 0;
-    bool in_word = false;
-
-    for (uint64_t i = 0; s[i] != '\0'; i++) {
-        if (s[i] == ' ') {
-            if (in_word)
-                s[out++] = '\0';
-            in_word = false;
-            continue;
-        }
-        in_word = true;
-        s[out++] = s[i];
-    }
-    if (in_word)
-        s[out++] = '\0';
-    return out;
 }
 
 static const char *cwd(void) {
@@ -339,78 +340,207 @@ static bool absolute_path(const char *dir, const char *path, char *out) {
     return vfs_normalize(joined, out);
 }
 
-static bool has_slash(const char *s) {
-    for (; *s != '\0'; s++)
-        if (*s == '/')
-            return true;
-    return false;
-}
-
-int process_spawn(char *line) {
-    uint64_t len = split_args(line);
-    if (len == 0)
-        return -ENOENT;
-
-    // bare names come from bin like a fixed search path
-    char path[VFS_PATH_MAX];
-    if (!absolute_path(has_slash(line) ? cwd() : "/bin", line, path))
+static int read_image(const char *path, uint8_t **image, uint64_t *size) {
+    char abs[VFS_PATH_MAX];
+    if (!absolute_path(cwd(), path, abs))
         return -ENAMETOOLONG;
 
-    struct vnode *node = vfs_lookup(path);
+    struct vnode *node = vfs_lookup(abs);
     if (node == NULL)
         return -ENOENT;
-    if (node->type != VFS_FILE)
+    if (node->type != VFS_FILE || node->tty || node->fifo)
         return -EACCES;
     if (node->size == 0)
         return -ENOEXEC;
 
-    // checked here so a full table is not reported as a bad image
-    bool slot = false;
-    for (int i = 0; i < MAX_PROCESSES; i++)
-        if (processes[i].state == PROC_UNUSED)
-            slot = true;
-    if (!slot)
-        return -EAGAIN;
-
-    uint8_t *image = kmalloc(node->size);
-    if (image == NULL)
+    *image = kmalloc(node->size);
+    if (*image == NULL)
         return -ENOMEM;
-
-    struct process *p = NULL;
-    int err = -EIO;
-    if (vfs_read(node, 0, (char *)image, node->size) == (int64_t)node->size) {
-        p = process_create(line, len, image, node->size);
-        err = -ENOEXEC;
+    if (vfs_read(node, 0, (char *)*image, node->size) != (int64_t)node->size) {
+        kfree(*image);
+        return -EIO;
     }
-    kfree(image);
+    *size = node->size;
+    return 0;
+}
 
-    if (p == NULL)
+int process_spawn(const char *path) {
+    uint8_t *image;
+    uint64_t size;
+    int err = read_image(path, &image, &size);
+    if (err < 0)
         return err;
 
-    memcpy(p->cwd, cwd(), strlen(cwd()) + 1);
-    p->parent = current;
+    struct process *p = process_create(path, image, size);
+    kfree(image);
+    if (p == NULL)
+        return -ENOEXEC;
+
+    kprint("proc: pid %d (%s) started\n", p->pid, p->name);
     return p->pid;
 }
 
-int process_wait(int pid, int *exit_code) {
+int64_t process_fork(struct interrupt_frame *regs) {
+    struct process *p = free_slot();
+    if (p == NULL)
+        return -EAGAIN;
+
+    uint64_t pml4 = vmm_clone_space(current->pml4);
+    if (pml4 == 0)
+        return -ENOMEM;
+
+    uint8_t *kstack = kstack_alloc(p - processes);
+    if (kstack == NULL) {
+        vmm_free_address_space(pml4);
+        return -ENOMEM;
+    }
+
+    struct interrupt_frame *frame = (struct interrupt_frame *)(kstack + KERNEL_STACK_SIZE) - 1;
+    *frame = *regs;
+    frame->rax = 0;
+
+    memcpy(p->name, current->name, PROC_NAME_LEN);
+    memcpy(p->cwd, current->cwd, VFS_PATH_MAX);
+    p->pid = next_pid++;
+    p->pml4 = pml4;
+    p->kernel_stack = kstack;
+    p->rsp = (uint64_t)frame;
+    p->parent = current;
+    p->status = 0;
+    p->mmap_next = current->mmap_next;
+    p->fs_base = current->fs_base;
+    // the kernel is built without sse so these are still the user registers
+    __asm__ volatile ("fxsave %0" : "=m"(p->fpu));
+
+    for (int i = 0; i < MAX_FILES; i++) {
+        p->files[i] = current->files[i];
+        p->fd_flags[i] = current->fd_flags[i];
+        if (p->files[i] != NULL)
+            p->files[i]->refs++;
+    }
+
+    p->state = PROC_READY;
+    return p->pid;
+}
+
+static bool copy_string(uint64_t addr, char *out, uint64_t max, uint64_t *len) {
+    for (uint64_t i = 0; i < max; i++) {
+        if (!vmm_user_ok(addr + i, 1, false))
+            return false;
+        out[i] = ((const char *)addr)[i];
+        if (out[i] == '\0') {
+            *len = i + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+static int copy_vector(uint64_t vec, char *out, uint64_t *used, int *count) {
+    *count = 0;
+    if (vec == 0)
+        return 0;
+
+    for (;; vec += sizeof(uint64_t)) {
+        if (!vmm_user_ok(vec, sizeof(uint64_t), false))
+            return -EFAULT;
+        uint64_t str = *(const uint64_t *)vec;
+        if (str == 0)
+            return 0;
+
+        uint64_t len;
+        if (*used >= PAGE_SIZE || !copy_string(str, out + *used, PAGE_SIZE - *used, &len))
+            return vmm_user_ok(str, 1, false) ? -E2BIG : -EFAULT;
+        *used += len;
+        (*count)++;
+    }
+}
+
+static void file_put(struct file *f) {
+    if (--f->refs > 0)
+        return;
+    if (f->node->ops != NULL && f->node->ops->release != NULL)
+        f->node->ops->release(f->node);
+    kfree(f);
+}
+
+int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp, struct interrupt_frame *regs) {
+    char *args = kmalloc(PAGE_SIZE);
+    if (args == NULL)
+        return -ENOMEM;
+
+    uint64_t used = 0;
+    int argc, envc;
+    int err = copy_vector(user_argv, args, &used, &argc);
+    if (err == 0)
+        err = copy_vector(user_envp, args, &used, &envc);
+
+    uint8_t *image = NULL;
+    uint64_t size;
+    if (err == 0)
+        err = read_image(path, &image, &size);
+
+    uint64_t entry, sp, pml4 = 0;
+    if (err == 0) {
+        pml4 = build_space(image, size, args, used, argc, envc, &entry, &sp);
+        if (pml4 == 0)
+            err = -ENOEXEC;
+    }
+    kfree(image);
+    kfree(args);
+    if (err < 0)
+        return err;
+
+    uint64_t old = current->pml4;
+    current->pml4 = pml4;
+    vmm_write_cr3(pml4);
+    vmm_free_address_space(old);
+
+    set_name(current, path);
+    current->mmap_next = USER_MMAP_BASE;
+    process_set_fs(0);
+    cpu_init_fpu_state(current->fpu);
+    __asm__ volatile ("fxrstor %0" : : "m"(current->fpu));
+
+    for (int i = 0; i < MAX_FILES; i++) {
+        if (current->files[i] != NULL && (current->fd_flags[i] & FD_CLOEXEC)) {
+            file_put(current->files[i]);
+            current->files[i] = NULL;
+        }
+    }
+
+    enter_user(regs, entry, sp);
+    return 0;
+}
+
+// pid -1 or a group id means any child and zero back means none has exited yet
+int process_wait(int pid, int *status, bool block) {
+    bool any = pid <= 0;
+    bool found = false;
+
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
-        if (p->parent != current || p->pid != pid)
+        if (p->parent != current || p->state == PROC_UNUSED || (!any && p->pid != pid))
             continue;
 
-        if (p->state != PROC_DEAD && p->state != PROC_ZOMBIE) {
-            current->state = PROC_WAITING;
-            current->wait_pid = pid;
-            return 0;
-        }
+        found = true;
+        if (p->state != PROC_DEAD && p->state != PROC_ZOMBIE)
+            continue;
 
-        *exit_code = p->exit_code;
+        *status = p->status;
         p->parent = NULL;
         if (p->state == PROC_ZOMBIE)
             p->state = PROC_UNUSED;
-        return 1;
+        return p->pid;
     }
-    return -ECHILD;
+
+    if (!found)
+        return -ECHILD;
+    if (block) {
+        current->state = PROC_WAITING;
+        current->wait_pid = any ? -1 : pid;
+    }
+    return 0;
 }
 
 void process_sleep(uint64_t ms) {
@@ -514,16 +644,26 @@ void scheduler_start(void) {
     kernel_idle();
 }
 
-static void process_kill(struct process *p, int code) {
-    kprint("proc: pid %d (%s) exited with code %d\n", p->pid, p->name, code);
+static bool waits_for(struct process *parent, struct process *child) {
+    return parent != NULL && parent->state == PROC_WAITING
+        && (parent->wait_pid == -1 || parent->wait_pid == child->pid);
+}
 
-    p->exit_code = code;
+static void process_kill(struct process *p, int status) {
+    for (int i = 0; i < MAX_FILES; i++) {
+        if (p->files[i] != NULL) {
+            file_put(p->files[i]);
+            p->files[i] = NULL;
+        }
+    }
+
+    p->status = status;
     p->state = PROC_DEAD;
 
-    struct process *parent = p->parent;
-    if (parent != NULL && parent->state == PROC_WAITING && parent->wait_pid == p->pid)
-        parent->state = PROC_READY;
+    if (waits_for(p->parent, p))
+        p->parent->state = PROC_READY;
 
+    // shortcut: orphans are not given to init do it when something needs to reap them
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *child = &processes[i];
         if (child->state != PROC_UNUSED && child->parent == p) {
@@ -535,41 +675,46 @@ static void process_kill(struct process *p, int code) {
 }
 
 // caller must schedule right after
-void process_exit(int code) {
-    process_kill(current, code);
+void process_exit(int status) {
+    process_kill(current, status);
 }
 
-// ctrl c kills the waited child at the end of the wait chain
+// shortcut: ctrl c kills the waited children directly replace with SIGINT once signals exist
 void process_interrupt(void) {
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
-        struct process *parent = p->parent;
-
-        if (parent != NULL && parent->state == PROC_WAITING && parent->wait_pid == p->pid
-            && p->state != PROC_WAITING) {
-            process_kill(p, -2);
-        }
+        if (waits_for(p->parent, p) && p->state != PROC_WAITING && p->state != PROC_DEAD
+            && p->state != PROC_ZOMBIE && p->state != PROC_UNUSED)
+            process_kill(p, SIGINT);
     }
 }
 
-int process_open(const char *path) {
-    char abs[VFS_PATH_MAX];
-    if (!absolute_path(cwd(), path, abs))
-        return -ENAMETOOLONG;
-
-    struct vnode *node = vfs_lookup(abs);
-    if (node == NULL)
-        return -ENOENT;
-
-    for (int i = 0; i < MAX_FILES; i++) {
-        struct file *f = &current->files[i];
-        if (f->node == NULL) {
-            f->node = node;
-            f->offset = 0;
-            return i;
-        }
-    }
+static int free_fd(int min_fd) {
+    for (int fd = min_fd < 0 ? 0 : min_fd; fd < MAX_FILES; fd++)
+        if (current->files[fd] == NULL)
+            return fd;
     return -EMFILE;
+}
+
+int process_install(struct vnode *node, int flags, int min_fd) {
+    int fd = free_fd(min_fd);
+    if (fd < 0)
+        return fd;
+
+    struct file *f = kmalloc(sizeof(struct file));
+    if (f == NULL)
+        return -ENOMEM;
+
+    *f = (struct file){ .node = node, .flags = flags & ~O_CLOEXEC, .refs = 1 };
+    current->files[fd] = f;
+    current->fd_flags[fd] = flags & O_CLOEXEC ? FD_CLOEXEC : 0;
+    return fd;
+}
+
+int process_open(const char *path, int flags) {
+    struct vnode *node;
+    int err = process_resolve(path, &node);
+    return err < 0 ? err : process_install(node, flags, 0);
 }
 
 int process_resolve(const char *path, struct vnode **node) {
@@ -581,24 +726,38 @@ int process_resolve(const char *path, struct vnode **node) {
     return *node != NULL ? 0 : -ENOENT;
 }
 
-// shortcut: the copy has its own offset unlike linux where both share one, upgrade with fork
-int process_dup(int fd, int newfd) {
+int process_dup(int fd, int newfd, int min_fd) {
     struct file *f = process_file(fd);
     if (f == NULL)
         return -EBADF;
 
     if (newfd < 0) {
-        for (newfd = 0; newfd < MAX_FILES && current->files[newfd].node != NULL; newfd++)
-            ;
-        if (newfd == MAX_FILES)
-            return -EMFILE;
+        newfd = free_fd(min_fd);
+        if (newfd < 0)
+            return newfd;
     } else if (newfd >= MAX_FILES) {
         return -EBADF;
+    } else if (newfd == fd) {
+        return newfd;
+    } else if (current->files[newfd] != NULL) {
+        process_close(newfd);
     }
 
-    if (newfd != fd)
-        current->files[newfd] = *f;
+    f->refs++;
+    current->files[newfd] = f;
+    current->fd_flags[newfd] = 0;
     return newfd;
+}
+
+int process_get_fd_flags(int fd) {
+    return process_file(fd) != NULL ? current->fd_flags[fd] : -EBADF;
+}
+
+int process_set_fd_flags(int fd, int flags) {
+    if (process_file(fd) == NULL)
+        return -EBADF;
+    current->fd_flags[fd] = flags & FD_CLOEXEC;
+    return 0;
 }
 
 int process_getpid(void) {
@@ -612,9 +771,7 @@ int process_getppid(void) {
 struct file *process_file(int fd) {
     if (fd < 0 || fd >= MAX_FILES)
         return NULL;
-
-    struct file *f = &current->files[fd];
-    return f->node != NULL ? f : NULL;
+    return current->files[fd];
 }
 
 int process_close(int fd) {
@@ -622,7 +779,8 @@ int process_close(int fd) {
     if (f == NULL)
         return -EBADF;
 
-    f->node = NULL;
+    current->files[fd] = NULL;
+    file_put(f);
     return 0;
 }
 

@@ -84,16 +84,14 @@ __asm__(
     ".popsection\n"
 );
 
-static int user_exit_code(uint64_t vector) {
+static int user_signal(uint64_t vector) {
     switch (vector) {
     case 0:
-        return -8;
+        return 8;
     case 6:
-        return -4;
-    case 13:
-        return -13;
+        return 4;
     default:
-        return -11;
+        return 11;
     }
 }
 
@@ -113,7 +111,7 @@ static uint64_t exception_handler(struct interrupt_frame *f) {
 
     if ((f->cs & 3) == 3 && !fatal) {
         kprint("proc: exception %lu error 0x%lx rip 0x%lx cr2 0x%lx, killing it\n", f->vector, f->error, f->rip, cr2);
-        process_exit(user_exit_code(f->vector));
+        process_exit(user_signal(f->vector));
         return schedule((uint64_t)f);
     }
 

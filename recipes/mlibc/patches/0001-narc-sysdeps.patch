@@ -62,10 +62,10 @@ index 0000000..73172c0
 +#endif /* _ABIBITS_IOCTLS_H */
 diff --git a/sysdeps/narc/include/mlibc/sysdeps.hpp b/sysdeps/narc/include/mlibc/sysdeps.hpp
 new file mode 100644
-index 0000000..7d4c40c
+index 0000000..858ee11
 --- /dev/null
 +++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,56 @@
 +#pragma once
 +
 +#include <mlibc/sysdep-signatures.hpp>
@@ -103,7 +103,15 @@ index 0000000..7d4c40c
 +	GetUid,
 +	GetEuid,
 +	GetGid,
-+	GetEgid
++	GetEgid,
++	Fork,
++	Execve,
++	Waitpid,
++	Pipe,
++	Fcntl,
++	Sleep,
++	GetCwd,
++	Chdir
 +{};
 +
 +template<typename Tag>
@@ -206,10 +214,10 @@ index 0000000..eee5bcb
 +endif
 diff --git a/sysdeps/narc/sysdeps.cpp b/sysdeps/narc/sysdeps.cpp
 new file mode 100644
-index 0000000..ad42fab
+index 0000000..300ed8d
 --- /dev/null
 +++ b/sysdeps/narc/sysdeps.cpp
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,323 @@
 +#include <abi-bits/errno.h>
 +#include <abi-bits/fcntl.h>
 +#include <bits/ensure.h>
@@ -231,10 +239,19 @@ index 0000000..ad42fab
 +#define SYS_MMAP 9
 +#define SYS_MUNMAP 11
 +#define SYS_IOCTL 16
++#define SYS_PIPE2 293
 +#define SYS_DUP 32
 +#define SYS_DUP2 33
++#define SYS_NANOSLEEP 35
 +#define SYS_GETPID 39
++#define SYS_FORK 57
++#define SYS_EXECVE 59
 +#define SYS_EXIT 60
++#define SYS_WAIT4 61
++#define SYS_FCNTL 72
++#define SYS_GETCWD 79
++#define SYS_CHDIR 80
++#define SYS_DUP3 292
 +#define SYS_GETUID 102
 +#define SYS_GETGID 104
 +#define SYS_GETEUID 107
@@ -244,6 +261,7 @@ index 0000000..ad42fab
 +#define SYS_FUTEX 202
 +#define SYS_GETDENTS64 217
 +#define SYS_CLOCK_GETTIME 228
++#define SYS_EXIT_GROUP 231
 +
 +#define ARCH_SET_FS 0x1002
 +#define TCGETS 0x5401
@@ -353,7 +371,7 @@ index 0000000..ad42fab
 +}
 +
 +void Sysdeps<Exit>::operator()(int status) {
-+	syscall6(SYS_EXIT, status);
++	syscall6(SYS_EXIT_GROUP, status);
 +	__builtin_unreachable();
 +}
 +
@@ -404,16 +422,17 @@ index 0000000..ad42fab
 +	return 0;
 +}
 +
-+// fds have no flags yet so O_CLOEXEC is dropped
-+int Sysdeps<Dup>::operator()(int fd, int, int *newfd) {
-+	long n = syscall6(SYS_DUP, fd);
++int Sysdeps<Dup>::operator()(int fd, int flags, int *newfd) {
++	long n = flags & O_CLOEXEC ? syscall6(SYS_FCNTL, fd, F_DUPFD_CLOEXEC, 0) : syscall6(SYS_DUP, fd);
 +	if (int e = error_of(n))
 +		return e;
 +	*newfd = n;
 +	return 0;
 +}
 +
-+int Sysdeps<Dup2>::operator()(int fd, int, int newfd) {
++int Sysdeps<Dup2>::operator()(int fd, int flags, int newfd) {
++	if (flags)
++		return error_of(syscall6(SYS_DUP3, fd, newfd, flags));
 +	return error_of(syscall6(SYS_DUP2, fd, newfd));
 +}
 +
@@ -466,6 +485,59 @@ index 0000000..ad42fab
 +
 +gid_t Sysdeps<GetEgid>::operator()() {
 +	return syscall6(SYS_GETEGID);
++}
++
++int Sysdeps<Fork>::operator()(pid_t *child) {
++	long n = syscall6(SYS_FORK);
++	if (int e = error_of(n))
++		return e;
++	*child = n;
++	return 0;
++}
++
++int Sysdeps<Execve>::operator()(const char *path, char *const argv[], char *const envp[]) {
++	return error_of(syscall6(SYS_EXECVE, (long)path, (long)argv, (long)envp));
++}
++
++int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret_pid) {
++	long n = syscall6(SYS_WAIT4, pid, (long)status, flags, (long)ru);
++	if (int e = error_of(n))
++		return e;
++	*ret_pid = n;
++	return 0;
++}
++
++int Sysdeps<Pipe>::operator()(int *fds, int flags) {
++	return error_of(syscall6(SYS_PIPE2, (long)fds, flags));
++}
++
++int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
++	long n = syscall6(SYS_FCNTL, fd, request, va_arg(args, long));
++	if (int e = error_of(n))
++		return e;
++	*result = n;
++	return 0;
++}
++
++// the kernel sleeps the whole time so nothing is left over
++int Sysdeps<Sleep>::operator()(clockid_t, time_t *secs, long *nanos) {
++	struct {
++		long sec;
++		long nsec;
++	} ts = {*secs, *nanos};
++	if (int e = error_of(syscall6(SYS_NANOSLEEP, (long)&ts)))
++		return e;
++	*secs = 0;
++	*nanos = 0;
++	return 0;
++}
++
++int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
++	return error_of(syscall6(SYS_GETCWD, (long)buffer, size));
++}
++
++int Sysdeps<Chdir>::operator()(const char *path) {
++	return error_of(syscall6(SYS_CHDIR, (long)path));
 +}
 +
 +} // namespace mlibc

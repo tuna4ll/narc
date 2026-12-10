@@ -80,10 +80,8 @@ void kmain(void) {
     selftest_run(&boot);
 #endif
 
-    // spawn splits the line in place so it cannot be a literal
-    char init[] = "hello";
-    if (process_spawn(init) < 0)
-        kprint("init: could not start /bin/hello\n");
+    if (process_spawn("/bin/init") < 0)
+        kprint("init: could not start /bin/init\n");
 
     scheduler_start();
 }

@@ -3,7 +3,9 @@
 
 // same numbers as linux so mlibc abi bits match
 #define ENOENT       2
+#define ESRCH        3
 #define EIO          5
+#define E2BIG        7
 #define ENOEXEC      8
 #define EBADF        9
 #define ECHILD      10
@@ -17,6 +19,7 @@
 #define EMFILE      24
 #define ENOTTY      25
 #define ESPIPE      29
+#define EPIPE       32
 #define ERANGE      34
 #define ENAMETOOLONG 36
 #define ENOSYS      38

@@ -30,5 +30,6 @@ void *vmm_phys_to_virt(uint64_t phys);
 uint64_t vmm_kernel_space(void);
 uint64_t vmm_new_address_space(void);
 void vmm_free_address_space(uint64_t pml4);
+uint64_t vmm_clone_space(uint64_t pml4);
 
 #endif

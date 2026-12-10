@@ -1,10 +1,12 @@
 #ifndef PROCESS_H
 #define PROCESS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "vfs.h"
 #include "cpu.h"
+#include "idt.h"
 
 #define MAX_PROCESSES 16
 
@@ -27,13 +29,19 @@
 #define PROC_READING 7
 
 #define PROC_NAME_LEN 32
-#define ARGS_MAX 256
-#define MAX_FILES 8
+#define MAX_FILES 64
 
-// node is null when the slot is free
+#define FD_CLOEXEC 1
+
+// linux wait status for a normal exit and a signal is just its number
+#define EXIT_STATUS(code) (((code) & 0xFF) << 8)
+#define SIGINT 2
+
 struct file {
     struct vnode *node;
     uint64_t offset;
+    int flags;
+    int refs;
 };
 
 struct process {
@@ -44,10 +52,11 @@ struct process {
     uint8_t *kernel_stack;
     uint64_t rsp;
     struct process *parent;
-    int exit_code;
+    int status;
     int wait_pid;
     uint64_t wake_tick;
-    struct file files[MAX_FILES];
+    struct file *files[MAX_FILES];
+    uint8_t fd_flags[MAX_FILES];
     char cwd[VFS_PATH_MAX];
     uint64_t mmap_next;
     uint64_t fs_base;
@@ -55,19 +64,24 @@ struct process {
     uint8_t fpu[FPU_STATE_SIZE] __attribute__((aligned(16)));
 };
 
-struct process *process_create(const char *args, uint64_t args_len, const uint8_t *image, uint64_t size);
-int process_spawn(char *line);
-int process_wait(int pid, int *exit_code);
+struct process *process_create(const char *path, const uint8_t *image, uint64_t size);
+int process_spawn(const char *path);
+int64_t process_fork(struct interrupt_frame *regs);
+int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp, struct interrupt_frame *regs);
+int process_wait(int pid, int *status, bool block);
 void process_sleep(uint64_t ms);
 void process_block_read(void);
 void process_wake_readers(void);
-void process_exit(int code);
+void process_exit(int status);
 void process_interrupt(void);
 
-int process_open(const char *path);
+int process_open(const char *path, int flags);
+int process_install(struct vnode *node, int flags, int min_fd);
 struct file *process_file(int fd);
 int process_resolve(const char *path, struct vnode **node);
-int process_dup(int fd, int newfd);
+int process_dup(int fd, int newfd, int min_fd);
+int process_get_fd_flags(int fd);
+int process_set_fd_flags(int fd, int flags);
 int process_getpid(void);
 int process_getppid(void);
 int process_close(int fd);

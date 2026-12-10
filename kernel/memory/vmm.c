@@ -306,3 +306,53 @@ void vmm_free_address_space(uint64_t pml4) {
 
     pmm_free_page(pml4);
 }
+
+// shortcut: every page is copied right away switch to copy on write when fork gets slow
+static bool clone_table(uint64_t *from, uint64_t *to, int level) {
+    for (int i = 0; i < 512; i++) {
+        if (!(from[i] & PTE_PRESENT))
+            continue;
+
+        uint64_t page = pmm_alloc_page();
+        if (page == 0)
+            return false;
+        to[i] = page | (from[i] & ~PTE_ADDR_MASK);
+
+        uint64_t *src = phys_to_table(from[i] & PTE_ADDR_MASK);
+        uint64_t *dst = phys_to_table(page);
+        if (level == 1) {
+            memcpy(dst, src, PAGE_SIZE);
+        } else {
+            memset(dst, 0, PAGE_SIZE);
+            if (!clone_table(src, dst, level - 1))
+                return false;
+        }
+    }
+    return true;
+}
+
+uint64_t vmm_clone_space(uint64_t pml4) {
+    uint64_t copy = vmm_new_address_space();
+    if (copy == 0)
+        return 0;
+
+    uint64_t *from = phys_to_table(pml4);
+    uint64_t *to = phys_to_table(copy);
+    for (int i = 0; i < 256; i++) {
+        if (!(from[i] & PTE_PRESENT))
+            continue;
+
+        uint64_t page = pmm_alloc_page();
+        if (page == 0) {
+            vmm_free_address_space(copy);
+            return 0;
+        }
+        memset(phys_to_table(page), 0, PAGE_SIZE);
+        to[i] = page | (from[i] & ~PTE_ADDR_MASK);
+        if (!clone_table(phys_to_table(from[i] & PTE_ADDR_MASK), phys_to_table(page), 3)) {
+            vmm_free_address_space(copy);
+            return 0;
+        }
+    }
+    return copy;
+}

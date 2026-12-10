@@ -135,7 +135,7 @@ static void info(int line, const struct boot_info *boot, const struct rtc_time *
         kprint_plain(LABEL "%lu ms", "uptime", pit_uptime_us() / 1000);
         break;
     case 8:
-        kprint_plain(LABEL "/bin/hello", "init");
+        kprint_plain(LABEL "/bin/init", "init");
         break;
     case 10:
         put_blocks("\033[4");
