@@ -62,10 +62,10 @@ index 0000000..73172c0
 +#endif /* _ABIBITS_IOCTLS_H */
 diff --git a/sysdeps/narc/include/mlibc/sysdeps.hpp b/sysdeps/narc/include/mlibc/sysdeps.hpp
 new file mode 100644
-index 0000000..858ee11
+index 0000000..16e542f
 --- /dev/null
 +++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,60 @@
 +#pragma once
 +
 +#include <mlibc/sysdep-signatures.hpp>
@@ -111,7 +111,11 @@ index 0000000..858ee11
 +	Fcntl,
 +	Sleep,
 +	GetCwd,
-+	Chdir
++	Chdir,
++	Sigaction,
++	Sigprocmask,
++	Kill,
++	Tgkill
 +{};
 +
 +template<typename Tag>
@@ -214,10 +218,10 @@ index 0000000..eee5bcb
 +endif
 diff --git a/sysdeps/narc/sysdeps.cpp b/sysdeps/narc/sysdeps.cpp
 new file mode 100644
-index 0000000..300ed8d
+index 0000000..d9043f7
 --- /dev/null
 +++ b/sysdeps/narc/sysdeps.cpp
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,379 @@
 +#include <abi-bits/errno.h>
 +#include <abi-bits/fcntl.h>
 +#include <bits/ensure.h>
@@ -225,6 +229,7 @@ index 0000000..300ed8d
 +#include <string.h>
 +#include <sys/mman.h>
 +#include <sys/stat.h>
++#include <signal.h>
 +#include <termios.h>
 +
 +// numbers and the minus errno returns follow linux
@@ -238,6 +243,8 @@ index 0000000..300ed8d
 +#define SYS_LSEEK 8
 +#define SYS_MMAP 9
 +#define SYS_MUNMAP 11
++#define SYS_RT_SIGACTION 13
++#define SYS_RT_SIGPROCMASK 14
 +#define SYS_IOCTL 16
 +#define SYS_PIPE2 293
 +#define SYS_DUP 32
@@ -248,6 +255,7 @@ index 0000000..300ed8d
 +#define SYS_EXECVE 59
 +#define SYS_EXIT 60
 +#define SYS_WAIT4 61
++#define SYS_KILL 62
 +#define SYS_FCNTL 72
 +#define SYS_GETCWD 79
 +#define SYS_CHDIR 80
@@ -291,6 +299,16 @@ index 0000000..300ed8d
 +}
 +
 +} // namespace
++
++// a handler returns here and the kernel puts the interrupted registers back
++extern "C" void __narc_signal_restore(void);
++asm(".pushsection .text\n"
++    ".global __narc_signal_restore\n"
++    "__narc_signal_restore:\n"
++    "    mov $15, %eax\n"
++    "    int $0x80\n"
++    "    ud2\n"
++    ".popsection\n");
 +
 +namespace mlibc {
 +
@@ -538,6 +556,48 @@ index 0000000..300ed8d
 +
 +int Sysdeps<Chdir>::operator()(const char *path) {
 +	return error_of(syscall6(SYS_CHDIR, (long)path));
++}
++
++int Sysdeps<Sigaction>::operator()(int signum, const struct sigaction *act, struct sigaction *oldact) {
++	struct {
++		void (*handler)(int);
++		unsigned long flags;
++		void (*restorer)(void);
++		uint64_t mask;
++	} kact, kold;
++
++	if (act) {
++		kact.handler = act->sa_handler;
++		kact.flags = (unsigned int)act->sa_flags | SA_RESTORER;
++		kact.restorer = __narc_signal_restore;
++		memcpy(&kact.mask, &act->sa_mask, sizeof(kact.mask));
++	}
++
++	long n = syscall6(SYS_RT_SIGACTION, signum, act ? (long)&kact : 0, oldact ? (long)&kold : 0, sizeof(kact.mask));
++	if (int e = error_of(n))
++		return e;
++
++	if (oldact) {
++		memset(oldact, 0, sizeof(*oldact));
++		oldact->sa_handler = kold.handler;
++		oldact->sa_flags = kold.flags & ~SA_RESTORER;
++		oldact->sa_restorer = kold.restorer;
++		memcpy(&oldact->sa_mask, &kold.mask, sizeof(kold.mask));
++	}
++	return 0;
++}
++
++int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *set, sigset_t *old) {
++	return error_of(syscall6(SYS_RT_SIGPROCMASK, how, (long)set, (long)old, sizeof(uint64_t)));
++}
++
++int Sysdeps<Kill>::operator()(pid_t pid, int sig) {
++	return error_of(syscall6(SYS_KILL, pid, sig));
++}
++
++// one thread per process so the whole process gets it
++int Sysdeps<Tgkill>::operator()(int tgid, int, int sig) {
++	return error_of(syscall6(SYS_KILL, tgid, sig));
 +}
 +
 +} // namespace mlibc

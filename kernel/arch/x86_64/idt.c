@@ -118,8 +118,7 @@ static uint64_t exception_handler(struct interrupt_frame *f) {
     panic("exception %lu error 0x%lx rip 0x%lx rsp 0x%lx cr2 0x%lx", f->vector, f->error, f->rip, f->rsp, cr2);
 }
 
-__attribute__((used))
-uint64_t interrupt_dispatch(struct interrupt_frame *f) {
+static uint64_t dispatch(struct interrupt_frame *f) {
     if (f->vector == VECTOR_TIMER) {
         ticks++;
         pic_send_eoi(0);
@@ -135,6 +134,11 @@ uint64_t interrupt_dispatch(struct interrupt_frame *f) {
         return syscall_handler(f);
 
     return exception_handler(f);
+}
+
+__attribute__((used))
+uint64_t interrupt_dispatch(struct interrupt_frame *f) {
+    return signal_deliver(dispatch(f));
 }
 
 static void idt_set_gate(uint8_t vector, uint64_t addr) {

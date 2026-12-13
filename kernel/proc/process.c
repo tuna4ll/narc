@@ -32,6 +32,7 @@
 #define PROT_WRITE 2
 #define O_RDWR 2
 #define O_CLOEXEC 02000000
+#define SIGCHLD 17
 #define PROT_EXEC 4
 #define USER_IMAGE_END USER_MMAP_BASE
 
@@ -316,6 +317,10 @@ struct process *process_create(const char *path, const uint8_t *image, uint64_t 
     memcpy(p->cwd, "/", 2);
     p->mmap_next = USER_MMAP_BASE;
     p->fs_base = 0;
+    memset(p->actions, 0, sizeof(p->actions));
+    p->sig_mask = 0;
+    p->sig_pending = 0;
+    p->blocked_in = BLOCKED_NONE;
     cpu_init_fpu_state(p->fpu);
     p->state = PROC_READY;
     return p;
@@ -409,6 +414,10 @@ int64_t process_fork(struct interrupt_frame *regs) {
     p->status = 0;
     p->mmap_next = current->mmap_next;
     p->fs_base = current->fs_base;
+    memcpy(p->actions, current->actions, sizeof(p->actions));
+    p->sig_mask = current->sig_mask;
+    p->sig_pending = 0;
+    p->blocked_in = BLOCKED_NONE;
     // the kernel is built without sse so these are still the user registers
     __asm__ volatile ("fxsave %0" : "=m"(p->fpu));
 
@@ -497,6 +506,7 @@ int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp,
     vmm_free_address_space(old);
 
     set_name(current, path);
+    signal_reset_on_exec(current);
     current->mmap_next = USER_MMAP_BASE;
     process_set_fs(0);
     cpu_init_fpu_state(current->fpu);
@@ -662,6 +672,8 @@ static void process_kill(struct process *p, int status) {
 
     if (waits_for(p->parent, p))
         p->parent->state = PROC_READY;
+    if (p->parent != NULL)
+        process_signal(p->parent, SIGCHLD);
 
     // shortcut: orphans are not given to init do it when something needs to reap them
     for (int i = 0; i < MAX_PROCESSES; i++) {
@@ -679,14 +691,53 @@ void process_exit(int status) {
     process_kill(current, status);
 }
 
-// shortcut: ctrl c kills the waited children directly replace with SIGINT once signals exist
-void process_interrupt(void) {
+static bool alive(struct process *p) {
+    return p->state != PROC_UNUSED && p->state != PROC_DEAD && p->state != PROC_ZOMBIE;
+}
+
+void process_signal(struct process *p, int sig) {
+    if (!alive(p) || signal_ignored(p, sig))
+        return;
+
+    uint64_t bit = 1ull << (sig - 1);
+    p->sig_pending |= bit;
+    bool blocked = p->state == PROC_READING || p->state == PROC_WAITING || p->state == PROC_SLEEPING;
+    if (blocked && (!(p->sig_mask & bit) || sig == 9))
+        p->state = PROC_READY;
+}
+
+// shortcut: no process groups so the terminal signals every process and init ignores what it has no handler for
+void process_signal_all(int sig) {
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        process_signal(&processes[i], sig);
+}
+
+// pid 0 and below mean every process because there are no groups yet
+int process_kill_pid(int pid, int sig) {
+    if (sig < 0 || sig >= NSIG)
+        return -EINVAL;
+
+    bool found = false;
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
-        if (waits_for(p->parent, p) && p->state != PROC_WAITING && p->state != PROC_DEAD
-            && p->state != PROC_ZOMBIE && p->state != PROC_UNUSED)
-            process_kill(p, SIGINT);
+        if (!alive(p))
+            continue;
+        if (pid > 0 ? p->pid != pid : (p->pid == 1 || (pid == -1 && p == current)))
+            continue;
+
+        found = true;
+        if (sig != 0)
+            process_signal(p, sig);
     }
+    return found ? 0 : -ESRCH;
+}
+
+struct process *process_current(void) {
+    return current;
+}
+
+void process_mark_blocked(int kind) {
+    current->blocked_in = kind;
 }
 
 static int free_fd(int min_fd) {

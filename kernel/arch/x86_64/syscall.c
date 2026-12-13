@@ -22,6 +22,9 @@
 #define SYS_LSEEK   8
 #define SYS_MMAP    9
 #define SYS_MUNMAP  11
+#define SYS_RT_SIGACTION 13
+#define SYS_RT_SIGPROCMASK 14
+#define SYS_RT_SIGRETURN 15
 #define SYS_IOCTL   16
 #define SYS_PIPE    22
 #define SYS_YIELD   24
@@ -34,6 +37,7 @@
 #define SYS_EXECVE  59
 #define SYS_EXIT    60
 #define SYS_WAIT4   61
+#define SYS_KILL    62
 #define SYS_FCNTL   72
 #define SYS_GETCWD  79
 #define SYS_CHDIR   80
@@ -43,10 +47,12 @@
 #define SYS_GETEGID 108
 #define SYS_GETPPID 110
 #define SYS_ARCH_PRCTL 158
+#define SYS_TKILL   200
 #define SYS_FUTEX   202
 #define SYS_GETDENTS64 217
 #define SYS_CLOCK_GETTIME 228
 #define SYS_EXIT_GROUP 231
+#define SYS_TGKILL  234
 #define SYS_DUP3    292
 #define SYS_PIPE2   293
 
@@ -125,6 +131,7 @@ static uint64_t sys_read(struct interrupt_frame *regs) {
 
     if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
         process_block_read();
+        process_mark_blocked(BLOCKED_RETRY);
         regs->rip -= INT80_LENGTH;
         return schedule((uint64_t)regs);
     }
@@ -149,9 +156,12 @@ static uint64_t sys_write(struct interrupt_frame *regs) {
 
     if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
         process_block_read();
+        process_mark_blocked(BLOCKED_RETRY);
         regs->rip -= INT80_LENGTH;
         return schedule((uint64_t)regs);
     }
+    if (n == -EPIPE)
+        process_signal(process_current(), SIGPIPE);
 
     if (n > 0)
         file->offset += n;
@@ -462,6 +472,7 @@ static uint64_t sys_wait4(struct interrupt_frame *regs) {
     int pid = process_wait((int)regs->rdi, &status, block);
 
     if (pid == 0 && block) {
+        process_mark_blocked(BLOCKED_RETRY);
         regs->rip -= INT80_LENGTH;
         return schedule((uint64_t)regs);
     }
@@ -484,6 +495,7 @@ static int64_t sys_nanosleep(uint64_t user_ts) {
         return -EINVAL;
 
     process_sleep(ts.sec * 1000 + ts.nsec / 1000000);
+    process_mark_blocked(BLOCKED_SLEEP);
     return 0;
 }
 
@@ -572,6 +584,18 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
             return schedule((uint64_t)regs);
     } else if (regs->rax == SYS_WAIT4) {
         return sys_wait4(regs);
+    } else if (regs->rax == SYS_RT_SIGACTION) {
+        regs->rax = signal_action((int)regs->rdi, regs->rsi, regs->rdx, regs->r10);
+    } else if (regs->rax == SYS_RT_SIGPROCMASK) {
+        regs->rax = signal_procmask((int)regs->rdi, regs->rsi, regs->rdx, regs->r10);
+    } else if (regs->rax == SYS_RT_SIGRETURN) {
+        return signal_return(regs);
+    } else if (regs->rax == SYS_KILL) {
+        regs->rax = process_kill_pid((int)regs->rdi, (int)regs->rsi);
+    } else if (regs->rax == SYS_TKILL || regs->rax == SYS_TGKILL) {
+        int tid = (int)(regs->rax == SYS_TKILL ? regs->rdi : regs->rsi);
+        int sig = (int)(regs->rax == SYS_TKILL ? regs->rsi : regs->rdx);
+        regs->rax = tid > 0 ? process_kill_pid(tid, sig) : -EINVAL;
     } else {
         regs->rax = -ENOSYS;
     }

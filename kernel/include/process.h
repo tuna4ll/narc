@@ -36,6 +36,19 @@
 // linux wait status for a normal exit and a signal is just its number
 #define EXIT_STATUS(code) (((code) & 0xFF) << 8)
 #define SIGINT 2
+#define SIGQUIT 3
+#define SIGPIPE 13
+#define NSIG 65
+
+#define SIG_DFL 0
+#define SIG_IGN 1
+
+struct sigaction {
+    uint64_t handler;
+    uint64_t flags;
+    uint64_t restorer;
+    uint64_t mask;
+};
 
 struct file {
     struct vnode *node;
@@ -60,6 +73,10 @@ struct process {
     char cwd[VFS_PATH_MAX];
     uint64_t mmap_next;
     uint64_t fs_base;
+    struct sigaction actions[NSIG];
+    uint64_t sig_mask;
+    uint64_t sig_pending;
+    int blocked_in;
     // fxsave needs 16 byte alignment
     uint8_t fpu[FPU_STATE_SIZE] __attribute__((aligned(16)));
 };
@@ -73,7 +90,10 @@ void process_sleep(uint64_t ms);
 void process_block_read(void);
 void process_wake_readers(void);
 void process_exit(int status);
-void process_interrupt(void);
+void process_signal_all(int sig);
+int process_kill_pid(int pid, int sig);
+void process_signal(struct process *p, int sig);
+struct process *process_current(void);
 
 int process_open(const char *path, int flags);
 int process_install(struct vnode *node, int flags, int min_fd);
@@ -90,6 +110,19 @@ const char *process_cwd(void);
 int64_t process_mmap(uint64_t len, int prot);
 int64_t process_munmap(uint64_t addr, uint64_t len);
 int64_t process_set_fs(uint64_t addr);
+
+#define BLOCKED_NONE  0
+#define BLOCKED_RETRY 1
+#define BLOCKED_SLEEP 2
+
+void process_mark_blocked(int kind);
+
+uint64_t signal_deliver(uint64_t rsp);
+int64_t signal_action(int sig, uint64_t user_act, uint64_t user_old, uint64_t size);
+int64_t signal_procmask(int how, uint64_t user_set, uint64_t user_old, uint64_t size);
+uint64_t signal_return(struct interrupt_frame *regs);
+void signal_reset_on_exec(struct process *p);
+bool signal_ignored(struct process *p, int sig);
 
 __attribute__((noreturn))
 void scheduler_start(void);

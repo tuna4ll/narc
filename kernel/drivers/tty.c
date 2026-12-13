@@ -161,14 +161,13 @@ void tty_input(char c) {
     if ((termios.c_iflag & ICRNL) && c == '\r')
         c = '\n';
 
-    if (lflag(ISIG) && c == (char)termios.c_cc[VINTR]) {
+    if (lflag(ISIG) && (c == (char)termios.c_cc[VINTR] || c == (char)termios.c_cc[VQUIT])) {
         echo(c);
         if (lflag(ECHO))
             terminal_putchar('\n');
         line_len = 0;
         input_tail = input_head;
-        process_interrupt();
-        process_wake_readers();
+        process_signal_all(c == (char)termios.c_cc[VINTR] ? SIGINT : SIGQUIT);
         return;
     }
 
