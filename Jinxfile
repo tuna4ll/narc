@@ -19,3 +19,14 @@ meson_configure() {
         --wrap-mode=nodownload \
         "$@"
 }
+
+cmake_configure() {
+    cmake "${source_dir}" \
+        -DCMAKE_TOOLCHAIN_FILE="${base_dir}/build-support/cmake_toolchain.txt" \
+        -DCMAKE_SYSROOT="${sysroot}" \
+        -DCMAKE_FIND_ROOT_PATH="${sysroot}" \
+        -DCMAKE_INSTALL_PREFIX=${prefix} \
+        -DCMAKE_BUILD_TYPE=Release \
+        -GNinja \
+        "$@"
+}

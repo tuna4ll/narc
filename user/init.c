@@ -27,7 +27,7 @@ static void run(char *path) {
 }
 
 int main(void) {
-    run("/bin/hello");
+    run("/bin/fastfetch");
 
     for (;;)
         sleep(60);

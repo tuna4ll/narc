@@ -1,0 +1,6 @@
+before bash
+- log unknown syscalls
+- umask getrlimit fake pgrp calls sigsuspend *at select/poll
+- /dev/tty /dev/null
+- tmpfs on /tmp 
+- /etc/termcap 

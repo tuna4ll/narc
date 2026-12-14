@@ -62,10 +62,10 @@ index 0000000..73172c0
 +#endif /* _ABIBITS_IOCTLS_H */
 diff --git a/sysdeps/narc/include/mlibc/sysdeps.hpp b/sysdeps/narc/include/mlibc/sysdeps.hpp
 new file mode 100644
-index 0000000..16e542f
+index 0000000..6f90c78
 --- /dev/null
 +++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,64 @@
 +#pragma once
 +
 +#include <mlibc/sysdep-signatures.hpp>
@@ -115,7 +115,11 @@ index 0000000..16e542f
 +	Sigaction,
 +	Sigprocmask,
 +	Kill,
-+	Tgkill
++	Tgkill,
++	Uname,
++	Readlink,
++	Access,
++	Ttyname
 +{};
 +
 +template<typename Tag>
@@ -218,10 +222,10 @@ index 0000000..eee5bcb
 +endif
 diff --git a/sysdeps/narc/sysdeps.cpp b/sysdeps/narc/sysdeps.cpp
 new file mode 100644
-index 0000000..d9043f7
+index 0000000..fc846a1
 --- /dev/null
 +++ b/sysdeps/narc/sysdeps.cpp
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,409 @@
 +#include <abi-bits/errno.h>
 +#include <abi-bits/fcntl.h>
 +#include <bits/ensure.h>
@@ -229,6 +233,7 @@ index 0000000..d9043f7
 +#include <string.h>
 +#include <sys/mman.h>
 +#include <sys/stat.h>
++#include <sys/utsname.h>
 +#include <signal.h>
 +#include <termios.h>
 +
@@ -256,6 +261,7 @@ index 0000000..d9043f7
 +#define SYS_EXIT 60
 +#define SYS_WAIT4 61
 +#define SYS_KILL 62
++#define SYS_UNAME 63
 +#define SYS_FCNTL 72
 +#define SYS_GETCWD 79
 +#define SYS_CHDIR 80
@@ -598,6 +604,34 @@ index 0000000..d9043f7
 +// one thread per process so the whole process gets it
 +int Sysdeps<Tgkill>::operator()(int tgid, int, int sig) {
 +	return error_of(syscall6(SYS_KILL, tgid, sig));
++}
++
++int Sysdeps<Uname>::operator()(struct utsname *buf) {
++	return error_of(syscall6(SYS_UNAME, (long)buf));
++}
++
++// there are no symlinks so anything that exists is just not a link
++int Sysdeps<Readlink>::operator()(const char *path, void *, size_t, ssize_t *) {
++	struct stat st;
++	if (int e = error_of(syscall6(SYS_STAT, (long)path, (long)&st)))
++		return e;
++	return EINVAL;
++}
++
++// shortcut: no permissions yet so every existing file allows everything, check modes once there are users
++int Sysdeps<Access>::operator()(const char *path, int) {
++	struct stat st;
++	return error_of(syscall6(SYS_STAT, (long)path, (long)&st));
++}
++
++// the console is the only terminal
++int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
++	if (int e = sysdep<Isatty>(fd))
++		return e;
++	if (size < sizeof("/dev/console"))
++		return ERANGE;
++	memcpy(buf, "/dev/console", sizeof("/dev/console"));
++	return 0;
 +}
 +
 +} // namespace mlibc

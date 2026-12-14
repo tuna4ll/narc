@@ -11,6 +11,7 @@
 #include "rtc.h"
 #include "pmm.h"
 #include "pipe.h"
+#include "kernel.h"
 
 #define SYS_READ    0
 #define SYS_WRITE   1
@@ -38,6 +39,7 @@
 #define SYS_EXIT    60
 #define SYS_WAIT4   61
 #define SYS_KILL    62
+#define SYS_UNAME   63
 #define SYS_FCNTL   72
 #define SYS_GETCWD  79
 #define SYS_CHDIR   80
@@ -485,6 +487,16 @@ static uint64_t sys_wait4(struct interrupt_frame *regs) {
     return (uint64_t)regs;
 }
 
+#define UTS_LEN 65
+
+static int64_t sys_uname(uint64_t user_buf) {
+    static const char fields[6][UTS_LEN] = { "narc", "narc", NARC_RELEASE, "#1", "x86_64", "(none)" };
+    if (!vmm_user_ok(user_buf, sizeof(fields), true))
+        return -EFAULT;
+    memcpy((void *)user_buf, fields, sizeof(fields));
+    return 0;
+}
+
 static int64_t sys_nanosleep(uint64_t user_ts) {
     if (!vmm_user_ok(user_ts, sizeof(struct timespec), false))
         return -EFAULT;
@@ -590,6 +602,8 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         regs->rax = signal_procmask((int)regs->rdi, regs->rsi, regs->rdx, regs->r10);
     } else if (regs->rax == SYS_RT_SIGRETURN) {
         return signal_return(regs);
+    } else if (regs->rax == SYS_UNAME) {
+        regs->rax = sys_uname(regs->rdi);
     } else if (regs->rax == SYS_KILL) {
         regs->rax = process_kill_pid((int)regs->rdi, (int)regs->rsi);
     } else if (regs->rax == SYS_TKILL || regs->rax == SYS_TGKILL) {

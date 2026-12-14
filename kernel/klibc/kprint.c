@@ -16,7 +16,6 @@
 static bool line_start = true;
 static bool in_prefix = false;
 static bool skip_space = false;
-static bool plain = false;
 static int prefix_len;
 
 static void put_raw(const char *s) {
@@ -48,11 +47,6 @@ static void end_prefix(void) {
 }
 
 static void put(char c) {
-    if (plain) {
-        terminal_putchar(c);
-        return;
-    }
-
     if (line_start) {
         line_start = false;
         put_stamp();
@@ -204,17 +198,6 @@ void kprint(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vkprint(fmt, ap);
-    va_end(ap);
-    irq_restore(flags);
-}
-
-void kprint_plain(const char *fmt, ...) {
-    va_list ap;
-    uint64_t flags = irq_save();
-    va_start(ap, fmt);
-    plain = true;
-    vkprint(fmt, ap);
-    plain = false;
     va_end(ap);
     irq_restore(flags);
 }

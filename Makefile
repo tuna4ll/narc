@@ -38,7 +38,7 @@ KERNEL_OBJS := $(patsubst kernel/%.c,$(KDIR)/kernel/%.o,$(KERNEL_SRCS))
 INITRAMFS := $(BUILD)/initramfs.tar
 
 # jinx builds the toolchain mlibc user and ports and their bin lands in the initramfs
-PORTS := user
+PORTS := base-files user fastfetch
 JINX := $(CURDIR)/jinx
 JINX_BUILD := $(BUILD)/jinx
 SYSROOT := $(BUILD)/sysroot
@@ -80,11 +80,11 @@ $(KDIR)/kernel/%.o: kernel/%.c | $(DEPS_STAMPS)
 $(KDIR)/kernel/console/terminal.o: $(FONT)
 
 $(INITRAMFS): $(SYSROOT)
-	tar --format=ustar --transform='s,^usr/bin/,bin/,' -cf $@ -C $(SYSROOT) $$(cd $(SYSROOT) && echo usr/bin/*)
+	tar --format=ustar --transform='s,^usr/bin/,bin/,' -cf $@ -C $(SYSROOT) $$(cd $(SYSROOT) && echo usr/bin/* etc)
 
 # jinx builds binutils gcc and mlibc on the first run so it takes a while
 # dirs are listed too so a deleted file also counts as a change
-$(SYSROOT): $(shell find Jinxfile build-support host-recipes recipes user)
+$(SYSROOT): $(shell find Jinxfile build-support host-recipes recipes user base)
 	@[ -f $(JINX_BUILD)/.jinx-parameters ] || $(JINX) init $(CURDIR)/$(JINX_BUILD)
 	cd $(JINX_BUILD) && $(JINX) build $(PORTS)
 	rm -rf $@ $@.tmp

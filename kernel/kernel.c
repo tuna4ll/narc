@@ -23,12 +23,11 @@
 #include "devfs.h"
 #include "rtc.h"
 #include "selftest.h"
-#include "banner.h"
 
 void kmain(void) {
     serial_init();
 
-    kprint("narc x86_64 (gcc %s)\n", __VERSION__);
+    kprint("narc %s x86_64 (gcc %s)\n", NARC_RELEASE, __VERSION__);
     uint32_t seed = krand_seed();
     kprint("random: %s seed 0x%x\n", krand_hardware() ? "rdrand" : "xorshift", seed);
 
@@ -73,8 +72,6 @@ void kmain(void) {
     if (!vfs_mount("/", initramfs_root()) || !vfs_mount("/dev", devfs_root()))
         panic("vfs mount failed");
     kprint("vfs: initramfs %lu KiB on / devfs on /dev\n", boot.initramfs_size >> 10);
-
-    banner_print(&boot);
 
 #ifdef SELFTEST
     selftest_run(&boot);

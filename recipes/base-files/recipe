@@ -1,0 +1,9 @@
+#! /bin/sh
+
+version=0.1
+revision=1
+source_dir="base"
+
+package() {
+    cp -r "${source_dir}"/. "${dest_dir}"/
+}

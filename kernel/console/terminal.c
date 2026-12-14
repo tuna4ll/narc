@@ -63,6 +63,12 @@ static struct {
     int esc;
     uint32_t params[MAX_PARAMS];
     int param_count;
+    bool private_mode;
+    bool cursor_hidden;
+    uint64_t saved_col;
+    uint64_t saved_row;
+    uint32_t saved_fg;
+    uint32_t saved_bg;
     uint32_t utf8_cp;
     int utf8_left;
 } term;
@@ -155,6 +161,8 @@ static void draw_cell(uint64_t col, uint64_t row, bool cursor) {
 }
 
 static void draw_cursor(bool show) {
+    if (term.cursor_hidden)
+        show = false;
     uint64_t col = term.col < term.cols ? term.col : term.cols - 1;
     draw_cell(col, term.row, show);
 }
@@ -164,14 +172,27 @@ static void clear_cells(struct cell *cells, uint64_t count) {
         cells[i] = (struct cell){ ' ', palette[DEFAULT_FG], palette[DEFAULT_BG] };
 }
 
-static void scroll(void) {
-    memmove(term.cells, term.cells + term.cols, (term.rows - 1) * term.cols * sizeof(struct cell));
-    clear_cells(term.cells + (term.rows - 1) * term.cols, term.cols);
-
-    for (uint64_t row = 0; row < term.rows; row++)
+static void redraw_rows(uint64_t from, uint64_t to) {
+    for (uint64_t row = from; row < to; row++)
         for (uint64_t col = 0; col < term.cols; col++)
             draw_cell(col, row, false);
+}
 
+static void move_rows(uint64_t to, uint64_t from, uint64_t count) {
+    memmove(term.cells + to * term.cols, term.cells + from * term.cols, count * term.cols * sizeof(struct cell));
+}
+
+static void erase(uint64_t row, uint64_t from, uint64_t to) {
+    for (uint64_t col = from; col < to; col++) {
+        term.cells[row * term.cols + col] = (struct cell){ ' ', term.fg, term.bg };
+        draw_cell(col, row, false);
+    }
+}
+
+static void scroll(void) {
+    move_rows(0, 1, term.rows - 1);
+    clear_cells(term.cells + (term.rows - 1) * term.cols, term.cols);
+    redraw_rows(0, term.rows);
     term.row = term.rows - 1;
 }
 
@@ -294,6 +315,178 @@ static void apply_sgr(void) {
     }
 }
 
+static uint64_t param(int i, uint64_t fallback) {
+    return i < term.param_count && term.params[i] != 0 ? term.params[i] : fallback;
+}
+
+static uint64_t clamp(uint64_t value, uint64_t max) {
+    return value < max ? value : max - 1;
+}
+
+static void move_to(uint64_t row, uint64_t col) {
+    term.row = clamp(row, term.rows);
+    term.col = clamp(col, term.cols);
+}
+
+static void save_cursor(void) {
+    term.saved_row = term.row;
+    term.saved_col = term.col;
+    term.saved_fg = term.fg;
+    term.saved_bg = term.bg;
+}
+
+static void restore_cursor(void) {
+    move_to(term.saved_row, term.saved_col);
+    term.fg = term.saved_fg;
+    term.bg = term.saved_bg;
+}
+
+static void shift_line(uint64_t n, bool insert) {
+    uint64_t col = clamp(term.col, term.cols);
+    struct cell *line = term.cells + term.row * term.cols;
+    uint64_t left = term.cols - col;
+    if (n > left)
+        n = left;
+
+    if (insert)
+        memmove(line + col + n, line + col, (left - n) * sizeof(struct cell));
+    else
+        memmove(line + col, line + col + n, (left - n) * sizeof(struct cell));
+
+    uint64_t blank = insert ? col : term.cols - n;
+    for (uint64_t i = 0; i < n; i++)
+        line[blank + i] = (struct cell){ ' ', term.fg, term.bg };
+    for (uint64_t c = col; c < term.cols; c++)
+        draw_cell(c, term.row, false);
+}
+
+static void shift_rows(uint64_t n, bool insert) {
+    uint64_t left = term.rows - term.row;
+    if (n > left)
+        n = left;
+
+    if (insert)
+        move_rows(term.row + n, term.row, left - n);
+    else
+        move_rows(term.row, term.row + n, left - n);
+
+    uint64_t blank = insert ? term.row : term.rows - n;
+    for (uint64_t r = blank; r < blank + n; r++)
+        for (uint64_t c = 0; c < term.cols; c++)
+            term.cells[r * term.cols + c] = (struct cell){ ' ', term.fg, term.bg };
+    redraw_rows(term.row, term.rows);
+    term.col = 0;
+}
+
+static void csi(char c) {
+    uint64_t n = param(0, 1);
+    uint64_t col = clamp(term.col, term.cols);
+
+    if (term.private_mode) {
+        if (param(0, 0) == 25 && (c == 'h' || c == 'l'))
+            term.cursor_hidden = c == 'l';
+        return;
+    }
+
+    switch (c) {
+    case 'A':
+        move_to(term.row > n ? term.row - n : 0, col);
+        break;
+    case 'B':
+        move_to(term.row + n, col);
+        break;
+    case 'C':
+        move_to(term.row, col + n);
+        break;
+    case 'D':
+        move_to(term.row, col > n ? col - n : 0);
+        break;
+    case 'E':
+        move_to(term.row + n, 0);
+        break;
+    case 'F':
+        move_to(term.row > n ? term.row - n : 0, 0);
+        break;
+    case 'G':
+    case '`':
+        move_to(term.row, n - 1);
+        break;
+    case 'd':
+        move_to(n - 1, col);
+        break;
+    case 'H':
+    case 'f':
+        move_to(param(0, 1) - 1, param(1, 1) - 1);
+        break;
+    case 'J':
+        if (param(0, 0) == 0) {
+            erase(term.row, col, term.cols);
+            for (uint64_t r = term.row + 1; r < term.rows; r++)
+                erase(r, 0, term.cols);
+        } else if (param(0, 0) == 1) {
+            for (uint64_t r = 0; r < term.row; r++)
+                erase(r, 0, term.cols);
+            erase(term.row, 0, col + 1);
+        } else {
+            for (uint64_t r = 0; r < term.rows; r++)
+                erase(r, 0, term.cols);
+        }
+        break;
+    case 'K':
+        if (param(0, 0) == 0)
+            erase(term.row, col, term.cols);
+        else if (param(0, 0) == 1)
+            erase(term.row, 0, col + 1);
+        else
+            erase(term.row, 0, term.cols);
+        break;
+    case 'X':
+        erase(term.row, col, col + n < term.cols ? col + n : term.cols);
+        break;
+    case '@':
+        shift_line(n, true);
+        break;
+    case 'P':
+        shift_line(n, false);
+        break;
+    case 'L':
+        shift_rows(n, true);
+        break;
+    case 'M':
+        shift_rows(n, false);
+        break;
+    case 's':
+        save_cursor();
+        break;
+    case 'u':
+        restore_cursor();
+        break;
+    case 'm':
+        apply_sgr();
+        break;
+    }
+}
+
+static void esc(char c) {
+    if (c == '7') {
+        save_cursor();
+    } else if (c == '8') {
+        restore_cursor();
+    } else if (c == 'M') {
+        if (term.row > 0)
+            term.row--;
+        else
+            shift_rows(1, true);
+    } else if (c == 'c') {
+        term.fg = palette[DEFAULT_FG];
+        term.bg = palette[DEFAULT_BG];
+        term.cursor_hidden = false;
+        for (uint64_t r = 0; r < term.rows; r++)
+            erase(r, 0, term.cols);
+        move_to(0, 0);
+    }
+}
+
 static bool escape(char c) {
     if (term.esc == 0) {
         if (c != '\033')
@@ -303,12 +496,22 @@ static bool escape(char c) {
     }
 
     if (term.esc == 1) {
-        term.esc = c == '[' ? 2 : 0;
-        term.param_count = 0;
+        term.esc = 0;
+        if (c == '[') {
+            term.esc = 2;
+            term.param_count = 0;
+            term.private_mode = false;
+            return true;
+        }
+        draw_cursor(false);
+        esc(c);
+        draw_cursor(true);
         return true;
     }
 
-    if (c >= '0' && c <= '9') {
+    if (c == '?' && term.param_count == 0) {
+        term.private_mode = true;
+    } else if (c >= '0' && c <= '9') {
         if (term.param_count == 0)
             term.params[term.param_count++] = 0;
         uint32_t *p = &term.params[term.param_count - 1];
@@ -320,9 +523,10 @@ static bool escape(char c) {
         if (term.param_count < MAX_PARAMS)
             term.params[term.param_count++] = 0;
     } else {
-        if (c == 'm')
-            apply_sgr();
         term.esc = 0;
+        draw_cursor(false);
+        csi(c);
+        draw_cursor(true);
     }
     return true;
 }
