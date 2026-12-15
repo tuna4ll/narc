@@ -12,6 +12,7 @@
 #include "pmm.h"
 #include "pipe.h"
 #include "kernel.h"
+#include "kprint.h"
 
 #define SYS_READ    0
 #define SYS_WRITE   1
@@ -610,6 +611,8 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         int sig = (int)(regs->rax == SYS_TKILL ? regs->rsi : regs->rdx);
         regs->rax = tid > 0 ? process_kill_pid(tid, sig) : -EINVAL;
     } else {
+        struct process *p = process_current();
+        kprint("syscall: %lu not implemented (pid %d %s)\n", regs->rax, p->pid, p->name);
         regs->rax = -ENOSYS;
     }
     return (uint64_t)regs;
