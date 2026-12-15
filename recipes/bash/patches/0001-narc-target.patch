@@ -1,0 +1,11 @@
+diff -ruN a/support/config.sub b/support/config.sub
+--- a/support/config.sub
++++ b/support/config.sub
+@@ -2005,6 +2005,7 @@
+ 	| emx* \
+ 	| es* \
+ 	| fiwix* \
++	| narc* \
+ 	| freebsd* \
+ 	| fuchsia* \
+ 	| genix* \

@@ -1,0 +1,40 @@
+#! /bin/sh
+
+version=5.3
+revision=1
+tarball_url="https://ftp.gnu.org/gnu/bash/bash-${version}.tar.gz"
+tarball_blake2b="82d1b54322bbd1e8c2a93380f1b2888a42a1d7186e504f41cee705a0fdd41463d8f20baa1755051e1396192f8ebd089524767d933a9e0b5fb76f2588601539bb"
+imagedeps="build-essential"
+hostdeps="gcc binutils"
+deps="mlibc"
+
+# configure cannot run test programs when cross compiling so these answers are given by hand
+# getenv_redef no keeps bash from clashing with the static libc getenv and fcommon lets readline and termcap share PC BC UP
+configure() {
+    bash_cv_getcwd_malloc=yes \
+    bash_cv_func_sigsetjmp=present \
+    bash_cv_func_strcoll_broken=no \
+    bash_cv_must_reinstall_sighandlers=no \
+    bash_cv_wcwidth_broken=no \
+    bash_cv_printf_a_format=yes \
+    bash_cv_job_control_missing=missing \
+    bash_cv_getenv_redef=no \
+    bash_cv_func_strchrnul_works=yes \
+    CFLAGS="${TARGET_CFLAGS} -fcommon" \
+    LDFLAGS="-static" \
+    "${source_dir}"/configure \
+        --host=${OS_TRIPLET} \
+        --prefix="${prefix}" \
+        --without-bash-malloc \
+        --disable-nls \
+        --disable-job-control \
+        --without-curses
+}
+
+build() {
+    make -j${parallelism}
+}
+
+package() {
+    make DESTDIR="${dest_dir}" install
+}

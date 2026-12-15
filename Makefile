@@ -38,7 +38,7 @@ KERNEL_OBJS := $(patsubst kernel/%.c,$(KDIR)/kernel/%.o,$(KERNEL_SRCS))
 INITRAMFS := $(BUILD)/initramfs.tar
 
 # jinx builds the toolchain mlibc user and ports and their bin lands in the initramfs
-PORTS := base-files user fastfetch
+PORTS := base-files user fastfetch bash
 JINX := $(CURDIR)/jinx
 JINX_BUILD := $(BUILD)/jinx
 SYSROOT := $(BUILD)/sysroot

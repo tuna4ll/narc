@@ -28,6 +28,7 @@ static void run(char *path) {
 
 int main(void) {
     run("/bin/fastfetch");
+    run("/bin/bash");
 
     for (;;)
         sleep(60);
