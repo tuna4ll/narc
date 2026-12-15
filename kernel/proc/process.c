@@ -353,7 +353,7 @@ static int read_image(const char *path, uint8_t **image, uint64_t *size) {
     struct vnode *node = vfs_lookup(abs);
     if (node == NULL)
         return -ENOENT;
-    if (node->type != VFS_FILE || node->tty || node->fifo)
+    if (node->type != VFS_FILE || node->rdev != 0 || node->fifo)
         return -EACCES;
     if (node->size == 0)
         return -ENOEXEC;

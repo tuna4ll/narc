@@ -35,6 +35,8 @@ struct vnode {
     const void *data;
     // seek makes no sense on a terminal and isatty asks for this
     bool tty;
+    // device number for character devices and zero for everything else
+    uint64_t rdev;
     bool fifo;
     // only used by in memory filesystems
     struct vnode *parent;

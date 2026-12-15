@@ -4,7 +4,8 @@
 #include "tty.h"
 #include "terminal.h"
 
-#define DEVFS_NODES 2
+#define DEVFS_NODES 4
+#define DEV(major, minor) (((major) << 8) | (minor))
 
 static struct vnode nodes[DEVFS_NODES];
 
@@ -29,6 +30,21 @@ static int64_t console_ioctl(struct vnode *node, uint64_t request, uint64_t arg)
     return tty_ioctl(request, arg);
 }
 
+static int64_t null_read(struct vnode *node, uint64_t offset, char *buf, uint64_t len) {
+    (void)node;
+    (void)offset;
+    (void)buf;
+    (void)len;
+    return 0;
+}
+
+static int64_t null_write(struct vnode *node, uint64_t offset, const char *buf, uint64_t len) {
+    (void)node;
+    (void)offset;
+    (void)buf;
+    return len;
+}
+
 static struct vnode *devfs_lookup(struct vnode *dir, const char *name) {
     return vfs_table_lookup(nodes, DEVFS_NODES, dir, name);
 }
@@ -48,9 +64,17 @@ static const struct vnode_ops console_ops = {
     .ioctl = console_ioctl,
 };
 
+static const struct vnode_ops null_ops = {
+    .read = null_read,
+    .write = null_write,
+};
+
+// shortcut: tty is another name for the console because it is the only terminal, give each process its own once there are more
 static struct vnode nodes[DEVFS_NODES] = {
     { .type = VFS_DIR, .ops = &dir_ops },
-    { .name = "console", .type = VFS_FILE, .ops = &console_ops, .tty = true, .parent = &nodes[0] },
+    { .name = "console", .type = VFS_FILE, .ops = &console_ops, .tty = true, .rdev = DEV(5, 1), .parent = &nodes[0] },
+    { .name = "tty", .type = VFS_FILE, .ops = &console_ops, .tty = true, .rdev = DEV(5, 0), .parent = &nodes[0] },
+    { .name = "null", .type = VFS_FILE, .ops = &null_ops, .rdev = DEV(1, 3), .parent = &nodes[0] },
 };
 
 struct vnode *devfs_root(void) {

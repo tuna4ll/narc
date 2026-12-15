@@ -96,7 +96,6 @@
 #define DT_DIR 4
 #define DT_REG 8
 
-#define CONSOLE_RDEV ((5 << 8) | 1)
 
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
@@ -259,9 +258,9 @@ static int64_t fill_stat(struct vnode *node, uint64_t user_stat) {
 
     if (node->type == VFS_DIR) {
         st.st_mode = S_IFDIR | 0755;
-    } else if (node->tty) {
-        st.st_mode = S_IFCHR | 0620;
-        st.st_rdev = CONSOLE_RDEV;
+    } else if (node->rdev != 0) {
+        st.st_mode = S_IFCHR | (node->tty ? 0620 : 0666);
+        st.st_rdev = node->rdev;
     } else if (node->fifo) {
         st.st_mode = S_IFIFO | 0600;
     } else {
@@ -301,7 +300,7 @@ static uint8_t dirent_type(struct vnode *node) {
         return DT_DIR;
     if (node->fifo)
         return DT_FIFO;
-    return node->tty ? DT_CHR : DT_REG;
+    return node->rdev != 0 ? DT_CHR : DT_REG;
 }
 
 // the offset of a dir fd is the index of the next entry and the first two are dot and dotdot
