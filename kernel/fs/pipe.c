@@ -53,6 +53,20 @@ static int64_t pipe_write(struct vnode *node, uint64_t offset, const char *buf, 
     return n;
 }
 
+static int pipe_read_poll(struct vnode *node) {
+    struct pipe *p = pipe_of(node);
+    if (p->ends[1].data == NULL)
+        return POLLIN | POLLHUP;
+    return p->head != p->tail ? POLLIN : 0;
+}
+
+static int pipe_write_poll(struct vnode *node) {
+    struct pipe *p = pipe_of(node);
+    if (p->ends[0].data == NULL)
+        return POLLOUT | POLLERR;
+    return p->head - p->tail < PIPE_SIZE ? POLLOUT : 0;
+}
+
 static void pipe_release(struct vnode *node) {
     struct pipe *p = pipe_of(node);
     node->data = NULL;
@@ -65,11 +79,13 @@ static void pipe_release(struct vnode *node) {
 static const struct vnode_ops read_ops = {
     .read = pipe_read,
     .release = pipe_release,
+    .poll = pipe_read_poll,
 };
 
 static const struct vnode_ops write_ops = {
     .write = pipe_write,
     .release = pipe_release,
+    .poll = pipe_write_poll,
 };
 
 bool pipe_create(struct vnode **read_end, struct vnode **write_end) {

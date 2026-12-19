@@ -30,6 +30,11 @@ static int64_t console_ioctl(struct vnode *node, uint64_t request, uint64_t arg)
     return tty_ioctl(request, arg);
 }
 
+static int console_poll(struct vnode *node) {
+    (void)node;
+    return tty_poll();
+}
+
 static int64_t null_read(struct vnode *node, uint64_t offset, char *buf, uint64_t len) {
     (void)node;
     (void)offset;
@@ -62,6 +67,7 @@ static const struct vnode_ops console_ops = {
     .read = console_read,
     .write = console_write,
     .ioctl = console_ioctl,
+    .poll = console_poll,
 };
 
 static const struct vnode_ops null_ops = {

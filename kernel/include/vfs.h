@@ -15,6 +15,12 @@
 // read returns this when the caller should sleep and retry
 #define VFS_AGAIN (-EAGAIN)
 
+#define POLLIN   0x1
+#define POLLOUT  0x4
+#define POLLERR  0x8
+#define POLLHUP  0x10
+#define POLLNVAL 0x20
+
 struct vnode;
 
 struct vnode_ops {
@@ -25,6 +31,8 @@ struct vnode_ops {
     int64_t (*ioctl)(struct vnode *node, uint64_t request, uint64_t arg);
     // called when the last description of the node is closed
     void (*release)(struct vnode *node);
+    // which poll events would not block right now, missing means always ready
+    int (*poll)(struct vnode *node);
 };
 
 struct vnode {

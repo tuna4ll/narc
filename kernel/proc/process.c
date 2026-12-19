@@ -321,6 +321,7 @@ struct process *process_create(const char *path, const uint8_t *image, uint64_t 
     p->sig_mask = 0;
     p->sig_pending = 0;
     p->blocked_in = BLOCKED_NONE;
+    p->poll_deadline = 0;
     cpu_init_fpu_state(p->fpu);
     p->state = PROC_READY;
     return p;
@@ -418,6 +419,7 @@ int64_t process_fork(struct interrupt_frame *regs) {
     p->sig_mask = current->sig_mask;
     p->sig_pending = 0;
     p->blocked_in = BLOCKED_NONE;
+    p->poll_deadline = 0;
     // the kernel is built without sse so these are still the user registers
     __asm__ volatile ("fxsave %0" : "=m"(p->fpu));
 
@@ -562,6 +564,20 @@ void process_block_read(void) {
     current->state = PROC_READING;
 }
 
+// a poll is retried on every wakeup so the deadline is set on the first try and kept until it returns
+bool process_poll_expired(uint64_t ms) {
+    uint64_t now = timer_get_ticks();
+    if (current->poll_deadline == 0) {
+        current->poll_deadline = now + ms / MS_PER_TICK + 1;
+        return false;
+    }
+    return now >= current->poll_deadline;
+}
+
+void process_poll_done(void) {
+    current->poll_deadline = 0;
+}
+
 void process_wake_readers(void) {
     for (int i = 0; i < MAX_PROCESSES; i++)
         if (processes[i].state == PROC_READING)
@@ -585,6 +601,8 @@ static void wake_sleepers(void) {
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
         if (p->state == PROC_SLEEPING && now >= p->wake_tick)
+            p->state = PROC_READY;
+        if (p->state == PROC_READING && p->poll_deadline != 0 && now >= p->poll_deadline)
             p->state = PROC_READY;
     }
 }

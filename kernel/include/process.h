@@ -68,6 +68,8 @@ struct process {
     int status;
     int wait_pid;
     uint64_t wake_tick;
+    // tick a timed poll gives up at and zero when no poll is waiting
+    uint64_t poll_deadline;
     struct file *files[MAX_FILES];
     uint8_t fd_flags[MAX_FILES];
     char cwd[VFS_PATH_MAX];
@@ -88,6 +90,8 @@ int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp,
 int process_wait(int pid, int *status, bool block);
 void process_sleep(uint64_t ms);
 void process_block_read(void);
+bool process_poll_expired(uint64_t ms);
+void process_poll_done(void);
 void process_wake_readers(void);
 void process_exit(int status);
 void process_signal_all(int sig);

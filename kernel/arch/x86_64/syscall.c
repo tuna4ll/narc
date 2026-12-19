@@ -21,6 +21,7 @@
 #define SYS_STAT    4
 #define SYS_FSTAT   5
 #define SYS_LSTAT   6
+#define SYS_POLL    7
 #define SYS_LSEEK   8
 #define SYS_MMAP    9
 #define SYS_MUNMAP  11
@@ -168,6 +169,52 @@ static uint64_t sys_write(struct interrupt_frame *regs) {
     if (n > 0)
         file->offset += n;
     regs->rax = n;
+    return (uint64_t)regs;
+}
+
+struct pollfd {
+    int fd;
+    short events;
+    short revents;
+};
+
+#define POLL_MAX MAX_FILES
+
+static uint64_t sys_poll(struct interrupt_frame *regs) {
+    struct pollfd *fds = (struct pollfd *)regs->rdi;
+    uint64_t count = regs->rsi;
+    int timeout = (int)regs->rdx;
+
+    if (count > POLL_MAX || !vmm_user_ok(regs->rdi, count * sizeof(struct pollfd), true)) {
+        regs->rax = count > POLL_MAX ? -EINVAL : -EFAULT;
+        return (uint64_t)regs;
+    }
+
+    int ready = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        fds[i].revents = 0;
+        if (fds[i].fd < 0)
+            continue;
+        struct file *file = process_file(fds[i].fd);
+        if (file == NULL) {
+            fds[i].revents = POLLNVAL;
+        } else {
+            int events = file->node->ops->poll ? file->node->ops->poll(file->node) : POLLIN | POLLOUT;
+            fds[i].revents = events & (fds[i].events | POLLERR | POLLHUP);
+        }
+        if (fds[i].revents != 0)
+            ready++;
+    }
+
+    if (ready == 0 && timeout != 0 && !(timeout > 0 && process_poll_expired(timeout))) {
+        process_block_read();
+        process_mark_blocked(BLOCKED_RETRY);
+        regs->rip -= INT80_LENGTH;
+        return schedule((uint64_t)regs);
+    }
+
+    process_poll_done();
+    regs->rax = ready;
     return (uint64_t)regs;
 }
 
@@ -516,6 +563,8 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         return sys_read(regs);
     } else if (regs->rax == SYS_WRITE) {
         return sys_write(regs);
+    } else if (regs->rax == SYS_POLL) {
+        return sys_poll(regs);
     } else if (regs->rax == SYS_OPEN) {
         regs->rax = sys_open(regs->rdi, regs->rsi);
     } else if (regs->rax == SYS_STAT || regs->rax == SYS_LSTAT) {

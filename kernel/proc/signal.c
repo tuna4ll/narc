@@ -120,6 +120,7 @@ static void interrupt_syscall(struct process *p, struct interrupt_frame *f, bool
         f->rax = -EINTR;
     }
     p->blocked_in = BLOCKED_NONE;
+    p->poll_deadline = 0;
 }
 
 static bool push_frame(struct process *p, struct interrupt_frame *f, int sig) {

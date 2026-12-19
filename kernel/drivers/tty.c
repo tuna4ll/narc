@@ -180,6 +180,11 @@ void tty_input(char c) {
     process_wake_readers();
 }
 
+int tty_poll(void) {
+    bool readable = input_head != input_tail || (lflag(ICANON) ? eof_pending : termios.c_cc[VMIN] == 0);
+    return POLLOUT | (readable ? POLLIN : 0);
+}
+
 int64_t tty_read(char *buf, uint64_t len) {
     if (len == 0)
         return 0;

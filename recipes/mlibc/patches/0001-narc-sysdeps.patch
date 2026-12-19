@@ -62,10 +62,10 @@ index 0000000..73172c0
 +#endif /* _ABIBITS_IOCTLS_H */
 diff --git a/sysdeps/narc/include/mlibc/sysdeps.hpp b/sysdeps/narc/include/mlibc/sysdeps.hpp
 new file mode 100644
-index 0000000..6f90c78
+index 0000000..ec53328
 --- /dev/null
 +++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,72 @@
 +#pragma once
 +
 +#include <mlibc/sysdep-signatures.hpp>
@@ -119,7 +119,15 @@ index 0000000..6f90c78
 +	Uname,
 +	Readlink,
 +	Access,
-+	Ttyname
++	Ttyname,
++	Poll,
++	Pselect,
++	Tcgetwinsize,
++	GetResuid,
++	GetResgid,
++	GetHostname,
++	Tcsetwinsize,
++	Sysconf
 +{};
 +
 +template<typename Tag>
@@ -222,20 +230,24 @@ index 0000000..eee5bcb
 +endif
 diff --git a/sysdeps/narc/sysdeps.cpp b/sysdeps/narc/sysdeps.cpp
 new file mode 100644
-index 0000000..fc846a1
+index 0000000..0bdb9aa
 --- /dev/null
 +++ b/sysdeps/narc/sysdeps.cpp
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,516 @@
 +#include <abi-bits/errno.h>
 +#include <abi-bits/fcntl.h>
 +#include <bits/ensure.h>
 +#include <mlibc/all-sysdeps.hpp>
 +#include <string.h>
++#include <poll.h>
++#include <sys/ioctl.h>
 +#include <sys/mman.h>
++#include <sys/select.h>
 +#include <sys/stat.h>
 +#include <sys/utsname.h>
 +#include <signal.h>
 +#include <termios.h>
++#include <unistd.h>
 +
 +// numbers and the minus errno returns follow linux
 +#define SYS_READ 0
@@ -245,6 +257,7 @@ index 0000000..fc846a1
 +#define SYS_STAT 4
 +#define SYS_FSTAT 5
 +#define SYS_LSTAT 6
++#define SYS_POLL 7
 +#define SYS_LSEEK 8
 +#define SYS_MMAP 9
 +#define SYS_MUNMAP 11
@@ -631,6 +644,108 @@ index 0000000..fc846a1
 +	if (size < sizeof("/dev/console"))
 +		return ERANGE;
 +	memcpy(buf, "/dev/console", sizeof("/dev/console"));
++	return 0;
++}
++
++int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *num_events) {
++	long n = syscall6(SYS_POLL, (long)fds, count, timeout);
++	if (int e = error_of(n))
++		return e;
++	*num_events = n;
++	return 0;
++}
++
++// select is poll with bitmaps
++// shortcut: the mask is swapped around the wait instead of atomically, a signal in between can be missed until the next wakeup
++int Sysdeps<Pselect>::operator()(int num_fds, fd_set *read_set, fd_set *write_set, fd_set *except_set,
++                                 const struct timespec *timeout, const sigset_t *sigmask, int *num_events) {
++	if (num_fds < 0 || num_fds > FD_SETSIZE)
++		return EINVAL;
++
++	struct pollfd fds[FD_SETSIZE];
++	nfds_t count = 0;
++	for (int fd = 0; fd < num_fds; fd++) {
++		short events = 0;
++		if (read_set && FD_ISSET(fd, read_set))
++			events |= POLLIN;
++		if (write_set && FD_ISSET(fd, write_set))
++			events |= POLLOUT;
++		if (events)
++			fds[count++] = {fd, events, 0};
++	}
++
++	int ms = timeout ? timeout->tv_sec * 1000 + (timeout->tv_nsec + 999999) / 1000000 : -1;
++	sigset_t old;
++	if (sigmask)
++		sysdep<Sigprocmask>(SIG_SETMASK, sigmask, &old);
++	int ready;
++	int e = sysdep<Poll>(fds, count, ms, &ready);
++	if (sigmask)
++		sysdep<Sigprocmask>(SIG_SETMASK, &old, nullptr);
++	if (e)
++		return e;
++
++	if (read_set)
++		FD_ZERO(read_set);
++	if (write_set)
++		FD_ZERO(write_set);
++	if (except_set)
++		FD_ZERO(except_set);
++
++	int found = 0;
++	for (nfds_t i = 0; i < count; i++) {
++		if (fds[i].revents & POLLNVAL)
++			return EBADF;
++		if (read_set && (fds[i].events & POLLIN) && (fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
++			FD_SET(fds[i].fd, read_set), found++;
++		if (write_set && (fds[i].events & POLLOUT) && (fds[i].revents & (POLLOUT | POLLERR)))
++			FD_SET(fds[i].fd, write_set), found++;
++	}
++	*num_events = found;
++	return 0;
++}
++
++int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *winsz) {
++	int result;
++	return sysdep<Ioctl>(fd, TIOCGWINSZ, winsz, &result);
++}
++
++// the kernel cannot resize the screen so this fails like any other unknown ioctl
++int Sysdeps<Tcsetwinsize>::operator()(int fd, const struct winsize *winsz) {
++	int result;
++	return sysdep<Ioctl>(fd, TIOCSWINSZ, (void *)winsz, &result);
++}
++
++// limits that match the kernel, anything else falls back to mlibc defaults
++int Sysdeps<Sysconf>::operator()(int num, long *ret) {
++	if (num == _SC_CHILD_MAX)
++		*ret = 16;
++	else if (num == _SC_NPROCESSORS_ONLN || num == _SC_NPROCESSORS_CONF)
++		*ret = 1;
++	else
++		return EINVAL;
++	return 0;
++}
++
++// there is only root
++int Sysdeps<GetResuid>::operator()(uid_t *ruid, uid_t *euid, uid_t *suid) {
++	*ruid = *euid = *suid = 0;
++	return 0;
++}
++
++int Sysdeps<GetResgid>::operator()(gid_t *rgid, gid_t *egid, gid_t *sgid) {
++	*rgid = *egid = *sgid = 0;
++	return 0;
++}
++
++int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
++	struct utsname uts;
++	if (int e = sysdep<Uname>(&uts))
++		return e;
++	size_t len = strlen(uts.nodename) + 1;
++	if (len > bufsize)
++		return ENAMETOOLONG;
++	memcpy(buffer, uts.nodename, len);
 +	return 0;
 +}
 +
