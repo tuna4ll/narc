@@ -28,6 +28,7 @@ struct interrupt_frame {
 };
 
 void idt_init(void);
+void idt_load(void);
 uint64_t syscall_handler(struct interrupt_frame *regs);
 
 #define MS_PER_TICK 10

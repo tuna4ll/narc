@@ -40,6 +40,12 @@ static volatile struct limine_module_request module_request = {
     .revision = 0
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_mp_request mp_request = {
+    .id = LIMINE_MP_REQUEST_ID,
+    .revision = 0
+};
+
 __attribute__((used, section(".limine_requests_start")))
 static volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
@@ -115,6 +121,27 @@ bool boot_init(struct boot_info *info) {
     };
     info->initramfs = initramfs->address;
     info->initramfs_size = initramfs->size;
+    info->cpu_count = mp_request.response != NULL ? mp_request.response->cpu_count : 1;
 
     return true;
+}
+
+static void (*cpu_entry)(int cpu);
+
+static void start_cpu(struct limine_mp_info *info) {
+    cpu_entry((int)info->extra_argument);
+}
+
+// the calling cpu is number 0 and the others start at 1
+void boot_start_cpus(int count, void (*entry)(int cpu)) {
+    struct limine_mp_response *mp = mp_request.response;
+    cpu_entry = entry;
+
+    int cpu = 1;
+    for (uint64_t i = 0; i < mp->cpu_count && cpu < count; i++) {
+        if (mp->cpus[i]->lapic_id == mp->bsp_lapic_id)
+            continue;
+        mp->cpus[i]->extra_argument = cpu++;
+        __atomic_store_n(&mp->cpus[i]->goto_address, start_cpu, __ATOMIC_SEQ_CST);
+    }
 }

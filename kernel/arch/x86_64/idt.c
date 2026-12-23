@@ -6,6 +6,7 @@
 #include "pic.h"
 #include "keyboard.h"
 #include "process.h"
+#include "smp.h"
 
 #define VECTOR_BREAKPOINT 3
 #define VECTOR_PAGE_FAULT 14
@@ -17,7 +18,7 @@ static idt_entry_t idt[256];
 static idtr_t idtr;
 static volatile uint64_t ticks = 0;
 
-// stubs for 0 to 33 then the syscall one
+// stubs for 0 to 33 then the ones in extra_vectors
 extern const uint64_t interrupt_stubs[];
 
 // every entry builds the same frame so the scheduler can switch from any of them
@@ -31,7 +32,7 @@ __asm__(
     "    push $\\n\n"
     "    jmp interrupt_common\n"
     ".endm\n"
-    ".irp n, 0,1,2,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31,32,33,128\n"
+    ".irp n, 0,1,2,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31,32,33,64,65,128,255\n"
     "    isr_stub \\n, 0\n"
     ".endr\n"
     ".irp n, 8,10,11,12,13,14,17,21,29,30\n"
@@ -57,6 +58,8 @@ __asm__(
     "    mov %rsp, %rdi\n"
     "    call interrupt_dispatch\n"
     "    mov %rax, %rsp\n"
+    // the old stack is free for other cpus only after leaving it
+    "    call kernel_unlock\n"
     "    pop %r15\n"
     "    pop %r14\n"
     "    pop %r13\n"
@@ -78,7 +81,7 @@ __asm__(
     ".pushsection .rodata\n"
     ".global interrupt_stubs\n"
     "interrupt_stubs:\n"
-    ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,128\n"
+    ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,64,65,128,255\n"
     "    .quad isr_stub_\\n\n"
     ".endr\n"
     ".popsection\n"
@@ -130,6 +133,19 @@ static uint64_t dispatch(struct interrupt_frame *f) {
         return schedule_if_needed((uint64_t)f);
     }
 
+    if (f->vector == VECTOR_LAPIC_TIMER) {
+        lapic_eoi();
+        return scheduler_tick((uint64_t)f);
+    }
+
+    if (f->vector == VECTOR_KICK) {
+        lapic_eoi();
+        return schedule_if_needed((uint64_t)f);
+    }
+
+    if (f->vector == VECTOR_SPURIOUS)
+        return (uint64_t)f;
+
     if (f->vector == VECTOR_SYSCALL)
         return syscall_handler(f);
 
@@ -138,7 +154,11 @@ static uint64_t dispatch(struct interrupt_frame *f) {
 
 __attribute__((used))
 uint64_t interrupt_dispatch(struct interrupt_frame *f) {
-    return signal_deliver(dispatch(f));
+    kernel_lock();
+    process_free_dead();
+    uint64_t rsp = signal_deliver(dispatch(f));
+    scheduler_kick();
+    return rsp;
 }
 
 static void idt_set_gate(uint8_t vector, uint64_t addr) {
@@ -159,15 +179,20 @@ void idt_init(void) {
         idt_set_gate(i, interrupt_stubs[i]);
     idt[8].ist = 1;
 
-    idt_set_gate(VECTOR_SYSCALL, interrupt_stubs[VECTOR_KEYBOARD + 1]);
+    static const uint8_t extra_vectors[] = { VECTOR_LAPIC_TIMER, VECTOR_KICK, VECTOR_SYSCALL, VECTOR_SPURIOUS };
+    for (uint64_t i = 0; i < sizeof(extra_vectors); i++)
+        idt_set_gate(extra_vectors[i], interrupt_stubs[VECTOR_KEYBOARD + 1 + i]);
     idt[VECTOR_SYSCALL].type_attr = 0xEE;
 
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint64_t)&idt;
 
-    __asm__ volatile ("lidt %0" : : "m"(idtr) : "memory");
-
+    idt_load();
     kprint("idt: loaded\n");
+}
+
+void idt_load(void) {
+    __asm__ volatile ("lidt %0" : : "m"(idtr) : "memory");
 }
 
 uint64_t timer_get_ticks(void) {

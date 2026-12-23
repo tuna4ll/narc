@@ -14,6 +14,8 @@
 #include "vfs.h"
 #include "errno.h"
 #include "cpu.h"
+#include "smp.h"
+#include "selftest.h"
 
 #define KSTACK_REGION 0xFFFFB00000000000ull
 #define KSTACK_PAGES (KERNEL_STACK_SIZE / PAGE_SIZE)
@@ -65,10 +67,19 @@ struct elf_segment {
 };
 
 static struct process processes[MAX_PROCESSES];
-static struct process *current = NULL;
-static struct process idle;
+
+struct cpu {
+    struct process *running;
+    struct process idle;
+    uint64_t slice_used;
+    bool kicked;
+};
+
+static struct cpu cpus[MAX_CPUS];
+#define this_cpu (&cpus[cpu_id()])
+#define current (this_cpu->running)
+
 static int next_pid = 1;
-static uint64_t slice_used = 0;
 
 static uint64_t map_new_page(uint64_t pml4, uint64_t virt, uint64_t flags) {
     uint64_t phys = pmm_alloc_page();
@@ -584,7 +595,8 @@ void process_wake_readers(void) {
             processes[i].state = PROC_READY;
 }
 
-static void free_dead_processes(void) {
+// only safe on kernel entry since later a cpu may still stand on the stack of a process it just left
+void process_free_dead(void) {
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
         if (p->state == PROC_DEAD && p != current) {
@@ -611,19 +623,18 @@ uint64_t schedule(uint64_t rsp) {
     if (current == NULL)
         return rsp;
 
+    struct cpu *cpu = this_cpu;
     current->rsp = rsp;
     // the kernel is built without sse so user registers are still intact here
     __asm__ volatile ("fxsave %0" : "=m"(current->fpu));
     if (current->state == PROC_RUNNING)
         current->state = PROC_READY;
 
-    free_dead_processes();
-
     int start = 0;
-    if (current != &idle)
+    if (current != &cpu->idle)
         start = (current - processes) + 1;
 
-    struct process *next = &idle;
+    struct process *next = &cpu->idle;
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[(start + i) % MAX_PROCESSES];
         if (p->state == PROC_READY) {
@@ -634,9 +645,10 @@ uint64_t schedule(uint64_t rsp) {
 
     current = next;
     current->state = PROC_RUNNING;
-    slice_used = 0;
+    cpu->slice_used = 0;
+    cpu->kicked = false;
 
-    if (next != &idle)
+    if (next != &cpu->idle)
         tss_set_rsp0((uint64_t)next->kernel_stack + KERNEL_STACK_SIZE);
     vmm_write_cr3(next->pml4);
     wrmsr(MSR_FS_BASE, next->fs_base);
@@ -646,7 +658,7 @@ uint64_t schedule(uint64_t rsp) {
 }
 
 uint64_t schedule_if_needed(uint64_t rsp) {
-    if (current == NULL || (current != &idle && current->state == PROC_RUNNING))
+    if (current == NULL || (current != &this_cpu->idle && current->state == PROC_RUNNING))
         return rsp;
     return schedule(rsp);
 }
@@ -655,21 +667,43 @@ uint64_t scheduler_tick(uint64_t rsp) {
     if (current == NULL)
         return rsp;
     wake_sleepers();
-    if (current != &idle && current->state == PROC_RUNNING && ++slice_used < QUANTUM_TICKS)
+    if (current != &this_cpu->idle && current->state == PROC_RUNNING && ++this_cpu->slice_used < QUANTUM_TICKS)
         return rsp;
     return schedule(rsp);
 }
 
-void scheduler_start(void) {
-    idle.pid = 0;
-    memcpy(idle.name, "idle", 5);
-    idle.pml4 = vmm_kernel_space();
-    cpu_init_fpu_state(idle.fpu);
-    idle.state = PROC_RUNNING;
-    current = &idle;
+// idle cpus are woken for ready processes instead of waiting for their next tick
+void scheduler_kick(void) {
+    int cpu = 0;
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        if (processes[i].state != PROC_READY)
+            continue;
+        while (cpu < MAX_CPUS && (cpus[cpu].running != &cpus[cpu].idle || cpus[cpu].kicked || cpu == cpu_id()))
+            cpu++;
+        if (cpu == MAX_CPUS)
+            return;
+        cpus[cpu].kicked = true;
+        smp_kick(cpu);
+    }
+}
 
-    kprint("sched: started\n");
+// the caller holds the kernel lock once and becomes the idle process of its cpu
+void scheduler_enter(void) {
+    struct process *idle = &this_cpu->idle;
+    memcpy(idle->name, "idle", 5);
+    idle->pml4 = vmm_kernel_space();
+    cpu_init_fpu_state(idle->fpu);
+    idle->state = PROC_RUNNING;
+    current = idle;
+
+    kernel_unlock();
     kernel_idle();
+}
+
+void scheduler_start(void) {
+    __asm__ volatile ("cli");
+    kprint("sched: started\n");
+    scheduler_enter();
 }
 
 static bool waits_for(struct process *parent, struct process *child) {
@@ -687,6 +721,10 @@ static void process_kill(struct process *p, int status) {
 
     p->status = status;
     p->state = PROC_DEAD;
+#ifdef SELFTEST
+    if (p->pid == 1)
+        selftest_finish(status);
+#endif
 
     if (waits_for(p->parent, p))
         p->parent->state = PROC_READY;

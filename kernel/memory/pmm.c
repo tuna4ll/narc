@@ -174,15 +174,19 @@ bool pmm_init(
     return true;
 }
 
+// every page below this one is taken
+static uint64_t first_free = 1;
+
 uint64_t pmm_alloc_page(void) {
     if (!initialized) {
         return 0;
     }
 
-    for (uint64_t page = 1; page < tracked_pages; page++) {
+    for (uint64_t page = first_free; page < tracked_pages; page++) {
         if (!bitmap_test(page)) {
             bitmap_set(page);
             free_pages--;
+            first_free = page + 1;
 
             return page * PAGE_SIZE;
         }
@@ -213,6 +217,8 @@ void pmm_free_page(uint64_t physical_address) {
     if (bitmap_test(page)) {
         bitmap_clear(page);
         free_pages++;
+        if (page < first_free)
+            first_free = page;
     }
 }
 

@@ -17,6 +17,7 @@ extern char __kernel_start[], __text_start[], __rodata_start[], __data_start[], 
 
 static uint64_t hhdm = 0;
 static uint64_t kernel_pml4 = 0;
+static uint64_t kernel_unmaps = 0;
 
 uint64_t vmm_read_cr3(void) {
     uint64_t cr3;
@@ -192,7 +193,12 @@ static bool table_empty(uint64_t *t) {
     return true;
 }
 
+uint64_t vmm_kernel_unmaps(void) {
+    return kernel_unmaps;
+}
+
 uint64_t vmm_unmap_page(uint64_t virt) {
+    kernel_unmaps++;
     return vmm_unmap_page_in(kernel_pml4, virt);
 }
 

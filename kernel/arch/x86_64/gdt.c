@@ -2,8 +2,9 @@
 
 #include "gdt.h"
 #include "kprint.h"
+#include "smp.h"
 
-static struct gdt_entry gdt[7];
+static struct gdt_entry gdt[5 + 2 * MAX_CPUS];
 static struct gdt_ptr gp;
 
 static void gdt_set_entry(int i, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
@@ -25,6 +26,11 @@ void gdt_init(void) {
     gp.limit = sizeof(gdt) - 1;
     gp.base = (uint64_t)&gdt;
 
+    gdt_load();
+    kprint("gdt: loaded\n");
+}
+
+void gdt_load(void) {
     __asm__ volatile ("lgdt %0" : : "m"(gp));
 
     __asm__ volatile (
@@ -42,14 +48,13 @@ void gdt_init(void) {
         "movw %%ax, %%gs\n"
         : : : "rax", "memory"
     );
-
-    kprint("gdt: loaded\n");
 }
 
-void gdt_set_tss(uint64_t base, uint32_t limit) {
-    gdt_set_entry(5, (uint32_t)base, limit, 0x89, 0x00);
+void gdt_set_tss(int cpu, uint64_t base, uint32_t limit) {
+    int i = 5 + 2 * cpu;
+    gdt_set_entry(i, (uint32_t)base, limit, 0x89, 0x00);
 
-    uint32_t *high = (uint32_t *)&gdt[6];
+    uint32_t *high = (uint32_t *)&gdt[i + 1];
     high[0] = base >> 32;
     high[1] = 0;
 }

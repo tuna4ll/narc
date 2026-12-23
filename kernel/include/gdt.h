@@ -7,6 +7,7 @@
 #define KERNEL_DATA_SEG 0x10
 #define USER_DATA_SEG   0x18
 #define USER_CODE_SEG   0x20
+// every cpu has its own tss of two entries from here on
 #define TSS_SEG         0x28
 
 struct gdt_entry {
@@ -24,6 +25,7 @@ struct gdt_ptr {
 } __attribute__((packed));
 
 void gdt_init(void);
-void gdt_set_tss(uint64_t base, uint32_t limit);
+void gdt_load(void);
+void gdt_set_tss(int cpu, uint64_t base, uint32_t limit);
 
 #endif

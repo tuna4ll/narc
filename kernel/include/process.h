@@ -129,7 +129,12 @@ void signal_reset_on_exec(struct process *p);
 bool signal_ignored(struct process *p, int sig);
 
 __attribute__((noreturn))
+__attribute__((noreturn))
 void scheduler_start(void);
+__attribute__((noreturn))
+void scheduler_enter(void);
+void scheduler_kick(void);
+void process_free_dead(void);
 
 uint64_t schedule(uint64_t rsp);
 uint64_t scheduler_tick(uint64_t rsp);

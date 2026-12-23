@@ -23,6 +23,13 @@
 #include "devfs.h"
 #include "rtc.h"
 #include "selftest.h"
+#include "smp.h"
+
+#ifdef SELFTEST
+#define INIT_PATH "/bin/smptest"
+#else
+#define INIT_PATH "/bin/init"
+#endif
 
 void kmain(void) {
     serial_init();
@@ -36,7 +43,7 @@ void kmain(void) {
         panic("boot_init failed");
 
     gdt_init();
-    tss_init();
+    tss_init(0);
     cpu_enable_sse();
     idt_init();
     pic_remap();
@@ -77,8 +84,10 @@ void kmain(void) {
     selftest_run(&boot);
 #endif
 
-    if (process_spawn("/bin/init") < 0)
-        kprint("init: could not start /bin/init\n");
+    smp_start(boot.cpu_count);
+
+    if (process_spawn(INIT_PATH) < 0)
+        kprint("init: could not start %s\n", INIT_PATH);
 
     scheduler_start();
 }

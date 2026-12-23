@@ -215,7 +215,14 @@ void selftest_run(const struct boot_info *boot) {
     test_elf();
 
     kprint("selftest: %d passed %d failed\n", passed, failed);
-    outb(DEBUG_EXIT_PORT, failed ? 1 : 0);
+    if (failed)
+        outb(DEBUG_EXIT_PORT, 1);
+}
+
+// the userspace half runs as init and its exit ends the test
+void selftest_finish(int status) {
+    kprint("selftest: smptest %s\n", status == 0 ? "ok" : "FAILED");
+    outb(DEBUG_EXIT_PORT, status != 0);
 }
 
 #endif

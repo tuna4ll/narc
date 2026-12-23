@@ -118,15 +118,15 @@ check: all
 	@wc -c $(ISO)
 
 run: all
-	$(QEMU) -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
+	$(QEMU) -M q35 -smp 4 -m 256M -cdrom $(ISO) -boot d -serial stdio
 
 run-uefi: all
-	$(QEMU) -M q35 -m 256M -drive if=pflash,unit=0,format=raw,file=$(OVMF),readonly=on -cdrom $(ISO) -boot d -serial stdio
+	$(QEMU) -M q35 -smp 4 -m 256M -drive if=pflash,unit=0,format=raw,file=$(OVMF),readonly=on -cdrom $(ISO) -boot d -serial stdio
 
 # isa-debug-exit makes qemu exit with 1 when every test passed
 test: $(INITRAMFS)
 	$(MAKE) KDIR=$(BUILD)/test SELFTEST=1 $(BUILD)/test/narc.iso
-	timeout 120 $(QEMU) -M q35 -m 256M -cdrom $(BUILD)/test/narc.iso -boot d -serial stdio -display none -no-reboot \
+	timeout 120 $(QEMU) -M q35 -smp 4 -m 256M -cdrom $(BUILD)/test/narc.iso -boot d -serial stdio -display none -no-reboot \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04; [ $$? -eq 1 ]
 
 # keeps deps

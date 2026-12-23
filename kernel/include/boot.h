@@ -45,8 +45,10 @@ struct boot_info {
     struct boot_framebuffer framebuffer;
     const uint8_t *initramfs;
     uint64_t initramfs_size;
+    uint64_t cpu_count;
 };
 
 bool boot_init(struct boot_info *info);
+void boot_start_cpus(int count, void (*entry)(int cpu));
 
 #endif 

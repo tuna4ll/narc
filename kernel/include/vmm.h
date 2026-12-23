@@ -9,6 +9,7 @@
 #define PTE_WRITE   (1ull << 1)
 #define PTE_USER    (1ull << 2)
 #define PTE_PWT     (1ull << 3)
+#define PTE_PCD     (1ull << 4)
 #define PTE_HUGE    (1ull << 7)
 #define PTE_PAT     (1ull << 7)
 #define PTE_NX      (1ull << 63)
@@ -23,6 +24,7 @@ void vmm_write_cr3(uint64_t cr3);
 uint64_t vmm_virt_to_phys(uint64_t virt);
 bool vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags);
 uint64_t vmm_unmap_page(uint64_t virt);
+uint64_t vmm_kernel_unmaps(void);
 uint64_t vmm_unmap_page_in(uint64_t pml4, uint64_t virt);
 bool vmm_map_page_in(uint64_t pml4, uint64_t virt, uint64_t phys, uint64_t flags);
 bool vmm_user_ok(uint64_t virt, uint64_t len, bool write);
