@@ -7,8 +7,9 @@
 #include "vfs.h"
 #include "cpu.h"
 #include "idt.h"
+#include "ipc.h"
 
-#define MAX_PROCESSES 16
+#define MAX_PROCESSES 32
 
 #define USER_CODE_ADDR   0x400000
 // stack sits at the top of the lower half away from the image and mmap
@@ -79,6 +80,8 @@ struct process {
     uint64_t sig_mask;
     uint64_t sig_pending;
     int blocked_in;
+    struct handle handles[MAX_HANDLES];
+    struct mapping mappings[MAX_MAPPINGS];
     // fxsave needs 16 byte alignment
     uint8_t fpu[FPU_STATE_SIZE] __attribute__((aligned(16)));
 };
@@ -89,10 +92,12 @@ int64_t process_fork(struct interrupt_frame *regs);
 int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp, struct interrupt_frame *regs);
 int process_wait(int pid, int *status, bool block);
 void process_sleep(uint64_t ms);
-void process_block_read(void);
 bool process_poll_expired(uint64_t ms);
 void process_poll_done(void);
 void process_wake_readers(void);
+void process_wake_reader(struct process *p);
+// sleeps and runs the same syscall again after a wakeup
+uint64_t process_retry(struct interrupt_frame *regs);
 void process_exit(int status);
 void process_signal_all(int sig);
 int process_kill_pid(int pid, int sig);
@@ -128,7 +133,6 @@ uint64_t signal_return(struct interrupt_frame *regs);
 void signal_reset_on_exec(struct process *p);
 bool signal_ignored(struct process *p, int sig);
 
-__attribute__((noreturn))
 __attribute__((noreturn))
 void scheduler_start(void);
 __attribute__((noreturn))

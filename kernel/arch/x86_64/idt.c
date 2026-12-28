@@ -125,6 +125,7 @@ static uint64_t dispatch(struct interrupt_frame *f) {
     if (f->vector == VECTOR_TIMER) {
         ticks++;
         pic_send_eoi(0);
+        ipc_tick();
         return scheduler_tick((uint64_t)f);
     }
 
@@ -157,6 +158,7 @@ uint64_t interrupt_dispatch(struct interrupt_frame *f) {
     kernel_lock();
     process_free_dead();
     uint64_t rsp = signal_deliver(dispatch(f));
+    ipc_reap();
     scheduler_kick();
     return rsp;
 }

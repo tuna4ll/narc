@@ -31,6 +31,8 @@ void idt_init(void);
 void idt_load(void);
 uint64_t syscall_handler(struct interrupt_frame *regs);
 
+#define INT80_LENGTH 2
+
 #define MS_PER_TICK 10
 
 uint64_t timer_get_ticks(void);

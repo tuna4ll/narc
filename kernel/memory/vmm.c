@@ -238,28 +238,32 @@ uint64_t vmm_unmap_page_in(uint64_t pml4_phys, uint64_t virt) {
     return page & PTE_ADDR_MASK;
 }
 
+uint64_t vmm_user_phys(uint64_t pml4, uint64_t virt, bool write) {
+    if (virt >= USER_SPACE_END)
+        return 0;
+
+    uint64_t table_flags = PTE_PRESENT | PTE_USER;
+    uint64_t page_flags = table_flags | (write ? PTE_WRITE : 0);
+    uint64_t *table = phys_to_table(pml4);
+    uint64_t e = 0;
+
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        e = table[(virt >> shift) & 0x1FF];
+        if ((e & table_flags) != table_flags)
+            return 0;
+        table = phys_to_table(e & PTE_ADDR_MASK);
+    }
+    return (e & page_flags) == page_flags ? (e & PTE_ADDR_MASK) + (virt & 0xFFF) : 0;
+}
+
 bool vmm_user_ok(uint64_t virt, uint64_t len, bool write) {
     if (virt >= USER_SPACE_END || len > USER_SPACE_END - virt)
         return false;
 
-    uint64_t table_flags = PTE_PRESENT | PTE_USER;
-    uint64_t page_flags = table_flags | (write ? PTE_WRITE : 0);
     uint64_t pml4 = vmm_read_cr3() & PTE_ADDR_MASK;
-
-    for (uint64_t page = virt & ~0xFFFull; page < virt + len; page += PAGE_SIZE) {
-        uint64_t *table = phys_to_table(pml4);
-        uint64_t e = 0;
-
-        for (int shift = 39; shift >= 12; shift -= 9) {
-            e = table[(page >> shift) & 0x1FF];
-            if ((e & table_flags) != table_flags)
-                return false;
-            table = phys_to_table(e & PTE_ADDR_MASK);
-        }
-
-        if ((e & page_flags) != page_flags)
+    for (uint64_t page = virt & ~0xFFFull; page < virt + len; page += PAGE_SIZE)
+        if (vmm_user_phys(pml4, page, write) == 0)
             return false;
-    }
     return true;
 }
 
@@ -293,10 +297,12 @@ static void free_table(uint64_t phys, int level) {
     for (int i = 0; i < 512; i++) {
         if (!(t[i] & PTE_PRESENT))
             continue;
-        if (level == 1)
-            pmm_free_page(t[i] & PTE_ADDR_MASK);
-        else
+        if (level == 1) {
+            if (!(t[i] & PTE_SHARED))
+                pmm_free_page(t[i] & PTE_ADDR_MASK);
+        } else {
             free_table(t[i] & PTE_ADDR_MASK, level - 1);
+        }
     }
 
     pmm_free_page(phys);
@@ -318,6 +324,10 @@ static bool clone_table(uint64_t *from, uint64_t *to, int level) {
     for (int i = 0; i < 512; i++) {
         if (!(from[i] & PTE_PRESENT))
             continue;
+        if (level == 1 && (from[i] & PTE_SHARED)) {
+            to[i] = from[i];
+            continue;
+        }
 
         uint64_t page = pmm_alloc_page();
         if (page == 0)

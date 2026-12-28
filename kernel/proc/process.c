@@ -441,6 +441,7 @@ int64_t process_fork(struct interrupt_frame *regs) {
             p->files[i]->refs++;
     }
 
+    ipc_fork(current, p);
     p->state = PROC_READY;
     return p->pid;
 }
@@ -517,6 +518,8 @@ int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp,
     current->pml4 = pml4;
     vmm_write_cr3(pml4);
     vmm_free_address_space(old);
+    ipc_drop_mappings(current);
+    ipc_close_handles(current, true);
 
     set_name(current, path);
     signal_reset_on_exec(current);
@@ -571,10 +574,6 @@ void process_sleep(uint64_t ms) {
     current->state = PROC_SLEEPING;
 }
 
-void process_block_read(void) {
-    current->state = PROC_READING;
-}
-
 // a poll is retried on every wakeup so the deadline is set on the first try and kept until it returns
 bool process_poll_expired(uint64_t ms) {
     uint64_t now = timer_get_ticks();
@@ -589,10 +588,21 @@ void process_poll_done(void) {
     current->poll_deadline = 0;
 }
 
+void process_wake_reader(struct process *p) {
+    if (p->state == PROC_READING)
+        p->state = PROC_READY;
+}
+
 void process_wake_readers(void) {
     for (int i = 0; i < MAX_PROCESSES; i++)
-        if (processes[i].state == PROC_READING)
-            processes[i].state = PROC_READY;
+        process_wake_reader(&processes[i]);
+}
+
+uint64_t process_retry(struct interrupt_frame *regs) {
+    current->state = PROC_READING;
+    process_mark_blocked(BLOCKED_RETRY);
+    regs->rip -= INT80_LENGTH;
+    return schedule((uint64_t)regs);
 }
 
 // only safe on kernel entry since later a cpu may still stand on the stack of a process it just left
@@ -602,6 +612,7 @@ void process_free_dead(void) {
         if (p->state == PROC_DEAD && p != current) {
             vmm_free_address_space(p->pml4);
             kstack_free(p->kernel_stack);
+            ipc_drop_mappings(p);
             p->state = p->parent != NULL ? PROC_ZOMBIE : PROC_UNUSED;
         }
     }
@@ -719,6 +730,7 @@ static void process_kill(struct process *p, int status) {
         }
     }
 
+    ipc_close_handles(p, false);
     p->status = status;
     p->state = PROC_DEAD;
 #ifdef SELFTEST
@@ -944,7 +956,8 @@ int64_t process_mmap(uint64_t len, int prot) {
 // only the mmap area so the image and stack stay safe
 int64_t process_munmap(uint64_t addr, uint64_t len) {
     if ((addr & (PAGE_SIZE - 1)) || len == 0 || addr < USER_MMAP_BASE
-        || addr >= current->mmap_next || len > current->mmap_next - addr)
+        || addr >= current->mmap_next || len > current->mmap_next - addr
+        || ipc_range_mapped(current, addr, len))
         return -EINVAL;
 
     unmap_range(addr, (len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1));

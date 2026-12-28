@@ -6,10 +6,10 @@ source_dir="user"
 hostdeps="gcc binutils"
 deps="mlibc"
 
-# every c file in user is its own program
+# every c file in user is its own program and all of them get lib
 build() {
     for src in "${source_dir}"/*.c; do
-        ${OS_TRIPLET}-gcc ${TARGET_CFLAGS} -Wall -Wextra -static "${src}" -o "$(basename "${src}" .c)"
+        ${OS_TRIPLET}-gcc ${TARGET_CFLAGS} -Wall -Wextra -static -I"${base_dir}/abi" -I"${source_dir}/lib" "${src}" "${source_dir}"/lib/*.c -o "$(basename "${src}" .c)"
     done
 }
 

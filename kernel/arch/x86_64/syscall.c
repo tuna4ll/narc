@@ -61,7 +61,6 @@
 #define SYS_PIPE2   293
 
 #define IO_MAX 4096
-#define INT80_LENGTH 2
 
 #define MAP_PRIVATE   0x02
 #define MAP_FIXED     0x10
@@ -133,10 +132,7 @@ static uint64_t sys_read(struct interrupt_frame *regs) {
     int64_t n = vfs_read(file->node, file->offset, buf, len);
 
     if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
-        process_block_read();
-        process_mark_blocked(BLOCKED_RETRY);
-        regs->rip -= INT80_LENGTH;
-        return schedule((uint64_t)regs);
+        return process_retry(regs);
     }
 
     if (n > 0)
@@ -158,10 +154,7 @@ static uint64_t sys_write(struct interrupt_frame *regs) {
     int64_t n = vfs_write(file->node, file->offset, buf, len);
 
     if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
-        process_block_read();
-        process_mark_blocked(BLOCKED_RETRY);
-        regs->rip -= INT80_LENGTH;
-        return schedule((uint64_t)regs);
+        return process_retry(regs);
     }
     if (n == -EPIPE)
         process_signal(process_current(), SIGPIPE);
@@ -207,10 +200,7 @@ static uint64_t sys_poll(struct interrupt_frame *regs) {
     }
 
     if (ready == 0 && timeout != 0 && !(timeout > 0 && process_poll_expired(timeout))) {
-        process_block_read();
-        process_mark_blocked(BLOCKED_RETRY);
-        regs->rip -= INT80_LENGTH;
-        return schedule((uint64_t)regs);
+        return process_retry(regs);
     }
 
     process_poll_done();
@@ -559,7 +549,9 @@ static int64_t sys_nanosleep(uint64_t user_ts) {
 }
 
 uint64_t syscall_handler(struct interrupt_frame *regs) {
-    if (regs->rax == SYS_READ) {
+    if (regs->rax >= NARC_HANDLE_CLOSE && regs->rax <= NARC_SUBMIT) {
+        return ipc_syscall(regs);
+    } else if (regs->rax == SYS_READ) {
         return sys_read(regs);
     } else if (regs->rax == SYS_WRITE) {
         return sys_write(regs);

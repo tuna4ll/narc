@@ -26,7 +26,7 @@
 #include "smp.h"
 
 #ifdef SELFTEST
-#define INIT_PATH "/bin/smptest"
+#define INIT_PATH "/bin/systest"
 #else
 #define INIT_PATH "/bin/init"
 #endif
