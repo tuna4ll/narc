@@ -13,6 +13,9 @@
 #define TCSETS     0x5402
 #define TCSETSW    0x5403
 #define TCSETSF    0x5404
+#define TIOCSCTTY  0x540E
+#define TIOCGPGRP  0x540F
+#define TIOCSPGRP  0x5410
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
 
@@ -27,6 +30,7 @@
 #define ECHO   0000010
 #define ECHOE  0000020
 #define ECHOK  0000040
+#define TOSTOP 0000400
 #define ECHOCTL 0001000
 #define ECHOKE 0004000
 #define IEXTEN 0100000
@@ -87,8 +91,39 @@ static uint32_t input_tail;
 // a ^D on an empty line makes the next read return 0
 static bool eof_pending;
 
+// the session that owns the terminal and its group in front, zero when nobody does
+static int session;
+static int foreground;
+
 static bool lflag(uint32_t flag) {
     return termios.c_lflag & flag;
+}
+
+// a background group is stopped when it touches the terminal
+static int64_t check_foreground(int sig) {
+    struct process *p = process_current();
+    if (session == 0 || p->sid != session || p->pgid == foreground)
+        return 0;
+    if (signal_ignored(p, sig) || (p->sig_mask & SIG_BIT(sig)))
+        return sig == SIGTTIN ? -EIO : 0;
+    if (process_group_orphaned(p->pgid))
+        return -EIO;
+    process_signal_group(p->pgid, sig);
+    return VFS_RESTART;
+}
+
+int64_t tty_check_write(void) {
+    return lflag(TOSTOP) ? check_foreground(SIGTTOU) : 0;
+}
+
+// the session leader is gone so whoever was in front loses the terminal
+void tty_release(int sid) {
+    if (session != sid)
+        return;
+    int group = foreground;
+    session = foreground = 0;
+    process_signal_group(group, SIGHUP);
+    process_signal_group(group, SIGCONT);
 }
 
 static void echo(char c) {
@@ -161,13 +196,20 @@ void tty_input(char c) {
     if ((termios.c_iflag & ICRNL) && c == '\r')
         c = '\n';
 
-    if (lflag(ISIG) && (c == (char)termios.c_cc[VINTR] || c == (char)termios.c_cc[VQUIT])) {
+    int sig = 0;
+    if (c == (char)termios.c_cc[VINTR])
+        sig = SIGINT;
+    else if (c == (char)termios.c_cc[VQUIT])
+        sig = SIGQUIT;
+    else if (c == (char)termios.c_cc[VSUSP])
+        sig = SIGTSTP;
+
+    if (lflag(ISIG) && sig != 0 && c != '\0') {
         echo(c);
-        if (lflag(ECHO))
-            terminal_putchar('\n');
         line_len = 0;
         input_tail = input_head;
-        process_signal_all(c == (char)termios.c_cc[VINTR] ? SIGINT : SIGQUIT);
+        if (foreground != 0)
+            process_signal_group(foreground, sig);
         return;
     }
 
@@ -188,6 +230,9 @@ int tty_poll(void) {
 int64_t tty_read(char *buf, uint64_t len) {
     if (len == 0)
         return 0;
+    int64_t err = check_foreground(SIGTTIN);
+    if (err < 0)
+        return err;
 
     uint64_t flags = irq_save();
     int64_t n = 0;
@@ -224,6 +269,9 @@ int64_t tty_ioctl(uint64_t request, uint64_t arg) {
     if (request == TCSETS || request == TCSETSW || request == TCSETSF) {
         if (!vmm_user_ok(arg, sizeof(termios), false))
             return -EFAULT;
+        int64_t err = check_foreground(SIGTTOU);
+        if (err < 0)
+            return err;
 
         uint64_t flags = irq_save();
         bool was_canonical = lflag(ICANON);
@@ -236,6 +284,41 @@ int64_t tty_ioctl(uint64_t request, uint64_t arg) {
         if (was_canonical && !lflag(ICANON))
             flush_line();
         irq_restore(flags);
+        return 0;
+    }
+
+    struct process *p = process_current();
+    if (request == TIOCSCTTY) {
+        if (session == p->sid)
+            return 0;
+        // an argument of one takes the terminal from another session
+        if (p->pid != p->sid || (session != 0 && arg != 1))
+            return -EPERM;
+        session = p->sid;
+        foreground = p->pgid;
+        return 0;
+    }
+
+    if (request == TIOCGPGRP || request == TIOCSPGRP) {
+        bool set = request == TIOCSPGRP;
+        if (!vmm_user_ok(arg, sizeof(int), !set))
+            return -EFAULT;
+        if (session == 0 || p->sid != session)
+            return -ENOTTY;
+        if (!set) {
+            *(int *)arg = foreground;
+            return 0;
+        }
+
+        int64_t err = check_foreground(SIGTTOU);
+        if (err < 0)
+            return err;
+        int group = *(const int *)arg;
+        if (group <= 0)
+            return -EINVAL;
+        if (!process_group_in_session(group, session))
+            return -EPERM;
+        foreground = group;
         return 0;
     }
 

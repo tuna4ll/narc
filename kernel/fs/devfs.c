@@ -20,6 +20,9 @@ static int64_t console_write(struct vnode *node, uint64_t offset, const char *bu
     (void)node;
     (void)offset;
 
+    int64_t err = tty_check_write();
+    if (err < 0)
+        return err;
     for (uint64_t i = 0; i < len; i++)
         terminal_putchar(buf[i]);
     return len;

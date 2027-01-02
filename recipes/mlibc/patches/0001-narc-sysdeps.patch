@@ -65,7 +65,7 @@ new file mode 100644
 index 0000000..ec53328
 --- /dev/null
 +++ b/sysdeps/narc/include/mlibc/sysdeps.hpp
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,79 @@
 +#pragma once
 +
 +#include <mlibc/sysdep-signatures.hpp>
@@ -100,6 +100,13 @@ index 0000000..ec53328
 +	Tcsetattr,
 +	GetPid,
 +	GetPpid,
++	SetPgid,
++	GetPgid,
++	SetSid,
++	GetSid,
++	Tcgetpgrp,
++	Tcsetpgrp,
++	Tcflow,
 +	GetUid,
 +	GetEuid,
 +	GetGid,
@@ -233,7 +240,7 @@ new file mode 100644
 index 0000000..0bdb9aa
 --- /dev/null
 +++ b/sysdeps/narc/sysdeps.cpp
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,561 @@
 +#include <abi-bits/errno.h>
 +#include <abi-bits/fcntl.h>
 +#include <bits/ensure.h>
@@ -283,7 +290,11 @@ index 0000000..0bdb9aa
 +#define SYS_GETGID 104
 +#define SYS_GETEUID 107
 +#define SYS_GETEGID 108
++#define SYS_SETPGID 109
 +#define SYS_GETPPID 110
++#define SYS_SETSID 112
++#define SYS_GETPGID 121
++#define SYS_GETSID 124
 +#define SYS_ARCH_PRCTL 158
 +#define SYS_FUTEX 202
 +#define SYS_GETDENTS64 217
@@ -621,6 +632,47 @@ index 0000000..0bdb9aa
 +
 +int Sysdeps<Uname>::operator()(struct utsname *buf) {
 +	return error_of(syscall6(SYS_UNAME, (long)buf));
++}
++
++int Sysdeps<SetPgid>::operator()(pid_t pid, pid_t pgid) {
++	return error_of(syscall6(SYS_SETPGID, pid, pgid));
++}
++
++int Sysdeps<GetPgid>::operator()(pid_t pid, pid_t *pgid) {
++	long n = syscall6(SYS_GETPGID, pid);
++	if (int e = error_of(n))
++		return e;
++	*pgid = n;
++	return 0;
++}
++
++int Sysdeps<SetSid>::operator()(pid_t *sid) {
++	long n = syscall6(SYS_SETSID);
++	if (int e = error_of(n))
++		return e;
++	*sid = n;
++	return 0;
++}
++
++int Sysdeps<GetSid>::operator()(pid_t pid, pid_t *sid) {
++	long n = syscall6(SYS_GETSID, pid);
++	if (int e = error_of(n))
++		return e;
++	*sid = n;
++	return 0;
++}
++
++int Sysdeps<Tcgetpgrp>::operator()(int fd, pid_t *pgrp) {
++	return error_of(syscall6(SYS_IOCTL, fd, TIOCGPGRP, (long)pgrp));
++}
++
++int Sysdeps<Tcsetpgrp>::operator()(int fd, pid_t pgrp) {
++	return error_of(syscall6(SYS_IOCTL, fd, TIOCSPGRP, (long)&pgrp));
++}
++
++// output is never held back so there is nothing to stop or start
++int Sysdeps<Tcflow>::operator()(int fd, int) {
++	return sysdep<Isatty>(fd);
 +}
 +
 +// there are no symlinks so anything that exists is just not a link

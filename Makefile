@@ -24,7 +24,7 @@ OVMF := /usr/share/ovmf/x64/OVMF.4m.fd
 # no red zone: irqs clobber it
 # no loop patterns: mem.c would call itself
 CFLAGS := -m64 -std=gnu11 -O2 -Wall -Wextra -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fno-lto -mno-red-zone -mgeneral-regs-only -mcmodel=kernel -fno-tree-loop-distribute-patterns
-CFLAGS += -Iabi -Ikernel/include -Ikernel/klibc -I$(LIMINE_DIR)/limine-protocol/include -MMD -MP
+CFLAGS += -Ikernel/include -Ikernel/klibc -I$(LIMINE_DIR)/limine-protocol/include -MMD -MP
 ifdef SELFTEST
 CFLAGS += -DSELFTEST
 endif
@@ -84,7 +84,7 @@ $(INITRAMFS): $(SYSROOT)
 
 # jinx builds binutils gcc and mlibc on the first run so it takes a while
 # dirs are listed too so a deleted file also counts as a change
-$(SYSROOT): $(shell find Jinxfile build-support host-recipes recipes user base abi)
+$(SYSROOT): $(shell find Jinxfile build-support host-recipes recipes user base)
 	@[ -f $(JINX_BUILD)/.jinx-parameters ] || $(JINX) init $(CURDIR)/$(JINX_BUILD)
 	cd $(JINX_BUILD) && $(JINX) build $(PORTS)
 	rm -rf $@ $@.tmp

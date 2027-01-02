@@ -1,7 +1,7 @@
 #! /bin/sh
 
 version=2.72.0
-revision=1
+revision=2
 tarball_url="https://github.com/fastfetch-cli/fastfetch/archive/refs/tags/${version}.tar.gz"
 tarball_blake2b="4faa6ef30cd7ba8bd93c4ec0c76c42f0daf465059eab8022d389c2a7090684c23f23f4e1ad5f9c935db5392c7ae288a5acfb9e80cc97dd1cfd32148feb798052"
 imagedeps="cmake"

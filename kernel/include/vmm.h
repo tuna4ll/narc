@@ -12,8 +12,6 @@
 #define PTE_PCD     (1ull << 4)
 #define PTE_HUGE    (1ull << 7)
 #define PTE_PAT     (1ull << 7)
-// the page belongs to a memory object and not to the address space
-#define PTE_SHARED  (1ull << 9)
 #define PTE_NX      (1ull << 63)
 
 #define USER_SPACE_END 0x800000000000ull
@@ -29,8 +27,6 @@ uint64_t vmm_unmap_page(uint64_t virt);
 uint64_t vmm_kernel_unmaps(void);
 uint64_t vmm_unmap_page_in(uint64_t pml4, uint64_t virt);
 bool vmm_map_page_in(uint64_t pml4, uint64_t virt, uint64_t phys, uint64_t flags);
-// zero when the user could not touch the address itself
-uint64_t vmm_user_phys(uint64_t pml4, uint64_t virt, bool write);
 bool vmm_user_ok(uint64_t virt, uint64_t len, bool write);
 void *vmm_phys_to_virt(uint64_t phys);
 uint64_t vmm_kernel_space(void);

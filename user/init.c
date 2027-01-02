@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -12,14 +13,19 @@ static void run(char *path) {
     }
 
     if (pid == 0) {
+        // job control needs a session that owns the console
+        setsid();
+        ioctl(0, TIOCSCTTY, 0);
         char *argv[] = { path, NULL };
         execve(path, argv, envp);
         perror("init: execve");
         _exit(127);
     }
 
+    // orphans end up here too
     int status;
-    waitpid(pid, &status, 0);
+    while (waitpid(-1, &status, 0) != pid)
+        ;
     if (WIFEXITED(status))
         printf("init: %s exited with code %d\n", path, WEXITSTATUS(status));
     else
@@ -31,5 +37,6 @@ int main(void) {
     run("/bin/bash");
 
     for (;;)
-        sleep(60);
+        if (wait(NULL) < 0)
+            sleep(60);
 }

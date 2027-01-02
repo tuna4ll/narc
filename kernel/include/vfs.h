@@ -14,6 +14,8 @@
 
 // read returns this when the caller should sleep and retry
 #define VFS_AGAIN (-EAGAIN)
+// the caller got a signal and runs the syscall again after it, never seen by userspace
+#define VFS_RESTART (-512)
 
 #define POLLIN   0x1
 #define POLLOUT  0x4

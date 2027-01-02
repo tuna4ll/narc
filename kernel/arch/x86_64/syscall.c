@@ -49,7 +49,12 @@
 #define SYS_GETGID  104
 #define SYS_GETEUID 107
 #define SYS_GETEGID 108
+#define SYS_SETPGID 109
 #define SYS_GETPPID 110
+#define SYS_GETPGRP 111
+#define SYS_SETSID  112
+#define SYS_GETPGID 121
+#define SYS_GETSID  124
 #define SYS_ARCH_PRCTL 158
 #define SYS_TKILL   200
 #define SYS_FUTEX   202
@@ -84,8 +89,6 @@
 #define F_GETFL 3
 #define F_SETFL 4
 #define F_DUPFD_CLOEXEC 1030
-
-#define WNOHANG 1
 
 #define S_IFIFO 0010000
 #define S_IFCHR 0020000
@@ -131,7 +134,7 @@ static uint64_t sys_read(struct interrupt_frame *regs) {
 
     int64_t n = vfs_read(file->node, file->offset, buf, len);
 
-    if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
+    if (n == VFS_RESTART || (n == VFS_AGAIN && !(file->flags & O_NONBLOCK))) {
         return process_retry(regs);
     }
 
@@ -153,7 +156,7 @@ static uint64_t sys_write(struct interrupt_frame *regs) {
 
     int64_t n = vfs_write(file->node, file->offset, buf, len);
 
-    if (n == VFS_AGAIN && !(file->flags & O_NONBLOCK)) {
+    if (n == VFS_RESTART || (n == VFS_AGAIN && !(file->flags & O_NONBLOCK))) {
         return process_retry(regs);
     }
     if (n == -EPIPE)
@@ -507,10 +510,10 @@ static uint64_t sys_wait4(struct interrupt_frame *regs) {
     }
 
     int status = 0;
-    bool block = !(regs->rdx & WNOHANG);
-    int pid = process_wait((int)regs->rdi, &status, block);
+    int options = (int)regs->rdx;
+    int pid = process_wait((int)regs->rdi, &status, options);
 
-    if (pid == 0 && block) {
+    if (pid == 0 && !(options & WNOHANG)) {
         process_mark_blocked(BLOCKED_RETRY);
         regs->rip -= INT80_LENGTH;
         return schedule((uint64_t)regs);
@@ -549,9 +552,7 @@ static int64_t sys_nanosleep(uint64_t user_ts) {
 }
 
 uint64_t syscall_handler(struct interrupt_frame *regs) {
-    if (regs->rax >= NARC_HANDLE_CLOSE && regs->rax <= NARC_SUBMIT) {
-        return ipc_syscall(regs);
-    } else if (regs->rax == SYS_READ) {
+    if (regs->rax == SYS_READ) {
         return sys_read(regs);
     } else if (regs->rax == SYS_WRITE) {
         return sys_write(regs);
@@ -585,6 +586,14 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
         regs->rax = process_getpid();
     } else if (regs->rax == SYS_GETPPID) {
         regs->rax = process_getppid();
+    } else if (regs->rax == SYS_SETPGID) {
+        regs->rax = process_setpgid((int)regs->rdi, (int)regs->rsi);
+    } else if (regs->rax == SYS_GETPGID || regs->rax == SYS_GETPGRP) {
+        regs->rax = process_getpgid(regs->rax == SYS_GETPGRP ? 0 : (int)regs->rdi);
+    } else if (regs->rax == SYS_SETSID) {
+        regs->rax = process_setsid();
+    } else if (regs->rax == SYS_GETSID) {
+        regs->rax = process_getsid((int)regs->rdi);
     } else if (regs->rax == SYS_GETUID || regs->rax == SYS_GETGID || regs->rax == SYS_GETEUID || regs->rax == SYS_GETEGID) {
         regs->rax = 0;
     } else if (regs->rax == SYS_CLOSE) {
@@ -601,7 +610,10 @@ uint64_t syscall_handler(struct interrupt_frame *regs) {
     } else if (regs->rax == SYS_LSEEK) {
         regs->rax = sys_lseek((int)regs->rdi, (int64_t)regs->rsi, (int)regs->rdx);
     } else if (regs->rax == SYS_IOCTL) {
-        regs->rax = sys_ioctl((int)regs->rdi, regs->rsi, regs->rdx);
+        int64_t r = sys_ioctl((int)regs->rdi, regs->rsi, regs->rdx);
+        if (r == VFS_RESTART)
+            return process_retry(regs);
+        regs->rax = r;
     } else if (regs->rax == SYS_CLOCK_GETTIME) {
         regs->rax = sys_clock_gettime((int)regs->rdi, regs->rsi);
     } else if (regs->rax == SYS_FUTEX) {

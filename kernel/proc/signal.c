@@ -6,13 +6,6 @@
 #include "mem.h"
 #include "errno.h"
 
-#define SIGKILL 9
-#define SIGCHLD 17
-#define SIGCONT 18
-#define SIGSTOP 19
-#define SIGTSTP 20
-#define SIGTTIN 21
-#define SIGTTOU 22
 #define SIGURG  23
 #define SIGWINCH 28
 
@@ -31,8 +24,7 @@
 #define MXCSR_OFFSET 24
 #define MXCSR_VALID 0xFFBF
 
-#define BIT(sig) (1ull << ((sig) - 1))
-#define UNBLOCKABLE (BIT(SIGKILL) | BIT(SIGSTOP))
+#define UNBLOCKABLE (SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP))
 
 struct sigframe {
     uint8_t fpu[FPU_STATE_SIZE];
@@ -41,10 +33,8 @@ struct sigframe {
     int32_t info[SIGINFO_SIZE / 4];
 };
 
-// shortcut: stop and continue do nothing because there is no job control yet
 static bool ignored_by_default(int sig) {
-    return sig == SIGCHLD || sig == SIGCONT || sig == SIGSTOP || sig == SIGTSTP
-        || sig == SIGTTIN || sig == SIGTTOU || sig == SIGURG || sig == SIGWINCH;
+    return sig == SIGCHLD || sig == SIGCONT || sig == SIGURG || sig == SIGWINCH;
 }
 
 bool signal_ignored(struct process *p, int sig) {
@@ -72,7 +62,7 @@ int64_t signal_action(int sig, uint64_t user_act, uint64_t user_old, uint64_t si
         memcpy(&p->actions[sig], (const void *)user_act, sizeof(struct sigaction));
         p->actions[sig].mask &= ~UNBLOCKABLE;
         if (signal_ignored(p, sig))
-            p->sig_pending &= ~BIT(sig);
+            p->sig_pending &= ~SIG_BIT(sig);
     }
     if (user_old != 0)
         memcpy((void *)user_old, &old, sizeof(old));
@@ -144,7 +134,7 @@ static bool push_frame(struct process *p, struct interrupt_frame *f, int sig) {
 
     p->sig_mask |= act->mask;
     if (!(act->flags & SA_NODEFER))
-        p->sig_mask |= BIT(sig);
+        p->sig_mask |= SIG_BIT(sig);
     p->sig_mask &= ~UNBLOCKABLE;
 
     uint64_t handler = act->handler;
@@ -167,6 +157,10 @@ static int next_signal(struct process *p) {
     return ready != 0 ? __builtin_ctzll(ready) + 1 : 0;
 }
 
+bool signal_waiting(struct process *p) {
+    return next_signal(p) != 0;
+}
+
 uint64_t signal_deliver(uint64_t rsp) {
     for (;;) {
         struct process *p = process_current();
@@ -176,13 +170,26 @@ uint64_t signal_deliver(uint64_t rsp) {
 
         int sig = next_signal(p);
         if (sig == 0) {
+            if (p->blocked_in == BLOCKED_SLEEP && process_sleep_again()) {
+                rsp = schedule(rsp);
+                continue;
+            }
             p->blocked_in = BLOCKED_NONE;
             return rsp;
         }
-        p->sig_pending &= ~BIT(sig);
+        p->sig_pending &= ~SIG_BIT(sig);
 
         if (signal_ignored(p, sig))
             continue;
+
+        if (p->actions[sig].handler == SIG_DFL && (SIG_BIT(sig) & STOP_SIGNALS)) {
+            // only sigstop stops a group nobody is left to continue
+            if (sig != SIGSTOP && process_group_orphaned(p->pgid))
+                continue;
+            process_stop(sig);
+            rsp = schedule(rsp);
+            continue;
+        }
 
         if (p->actions[sig].handler == SIG_DFL) {
             process_exit(sig);

@@ -1,4 +1,5 @@
 #ifndef ERRNO_H
+#define EPERM        1
 #define ERRNO_H
 
 // same numbers as linux so mlibc abi bits match
@@ -24,8 +25,5 @@
 #define ERANGE      34
 #define ENAMETOOLONG 36
 #define ENOSYS      38
-#define EPROTO      71
-#define EMSGSIZE    90
-#define ECANCELED  125
 
 #endif

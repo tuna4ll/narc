@@ -12,6 +12,7 @@
 #include "tss.h"
 #include "idt.h"
 #include "vfs.h"
+#include "tty.h"
 #include "errno.h"
 #include "cpu.h"
 #include "smp.h"
@@ -34,7 +35,6 @@
 #define PROT_WRITE 2
 #define O_RDWR 2
 #define O_CLOEXEC 02000000
-#define SIGCHLD 17
 #define PROT_EXEC 4
 #define USER_IMAGE_END USER_MMAP_BASE
 
@@ -80,6 +80,10 @@ static struct cpu cpus[MAX_CPUS];
 #define current (this_cpu->running)
 
 static int next_pid = 1;
+
+static bool alive(struct process *p) {
+    return p->state != PROC_UNUSED && p->state != PROC_DEAD && p->state != PROC_ZOMBIE;
+}
 
 static uint64_t map_new_page(uint64_t pml4, uint64_t virt, uint64_t flags) {
     uint64_t phys = pmm_alloc_page();
@@ -318,6 +322,9 @@ struct process *process_create(const char *path, const uint8_t *image, uint64_t 
     p->rsp = (uint64_t)frame;
     p->parent = NULL;
     p->status = 0;
+    p->pgid = p->sid = p->pid;
+    p->report = 0;
+    p->execed = false;
 
     *console = (struct file){ .node = vfs_lookup("/dev/console"), .flags = O_RDWR, .refs = 3 };
     memset(p->files, 0, sizeof(p->files));
@@ -424,6 +431,10 @@ int64_t process_fork(struct interrupt_frame *regs) {
     p->rsp = (uint64_t)frame;
     p->parent = current;
     p->status = 0;
+    p->pgid = current->pgid;
+    p->sid = current->sid;
+    p->report = 0;
+    p->execed = false;
     p->mmap_next = current->mmap_next;
     p->fs_base = current->fs_base;
     memcpy(p->actions, current->actions, sizeof(p->actions));
@@ -441,7 +452,6 @@ int64_t process_fork(struct interrupt_frame *regs) {
             p->files[i]->refs++;
     }
 
-    ipc_fork(current, p);
     p->state = PROC_READY;
     return p->pid;
 }
@@ -518,11 +528,10 @@ int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp,
     current->pml4 = pml4;
     vmm_write_cr3(pml4);
     vmm_free_address_space(old);
-    ipc_drop_mappings(current);
-    ipc_close_handles(current, true);
 
     set_name(current, path);
     signal_reset_on_exec(current);
+    current->execed = true;
     current->mmap_next = USER_MMAP_BASE;
     process_set_fs(0);
     cpu_init_fpu_state(current->fpu);
@@ -539,17 +548,34 @@ int64_t process_execve(const char *path, uint64_t user_argv, uint64_t user_envp,
     return 0;
 }
 
-// pid -1 or a group id means any child and zero back means none has exited yet
-int process_wait(int pid, int *status, bool block) {
-    bool any = pid <= 0;
+// a signal that came in just before keeps the process running so it is not slept through
+static void block(int state) {
+    if (!signal_waiting(current))
+        current->state = state;
+}
+
+// minus one is any child zero the own group and below that the group minus pid
+static bool wait_covers(int pid, struct process *child) {
+    if (pid > 0)
+        return child->pid == pid;
+    return pid == -1 || child->pgid == (pid == 0 ? current->pgid : -pid);
+}
+
+// zero back means no child has anything to tell yet
+int process_wait(int pid, int *status, int options) {
     bool found = false;
 
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
-        if (p->parent != current || p->state == PROC_UNUSED || (!any && p->pid != pid))
+        if (p->parent != current || p->state == PROC_UNUSED || !wait_covers(pid, p))
             continue;
 
         found = true;
+        if (alive(p) && p->report != 0 && (options & (p->report == CONTINUE_STATUS ? WCONTINUED : WUNTRACED))) {
+            *status = p->report;
+            p->report = 0;
+            return p->pid;
+        }
         if (p->state != PROC_DEAD && p->state != PROC_ZOMBIE)
             continue;
 
@@ -562,16 +588,22 @@ int process_wait(int pid, int *status, bool block) {
 
     if (!found)
         return -ECHILD;
-    if (block) {
-        current->state = PROC_WAITING;
-        current->wait_pid = any ? -1 : pid;
-    }
+    if (!(options & WNOHANG))
+        block(PROC_WAITING);
     return 0;
 }
 
 void process_sleep(uint64_t ms) {
     current->wake_tick = timer_get_ticks() + ms / MS_PER_TICK + 1;
+    block(PROC_SLEEPING);
+}
+
+// a stop in the middle of a sleep must not end it early
+bool process_sleep_again(void) {
+    if (timer_get_ticks() >= current->wake_tick)
+        return false;
     current->state = PROC_SLEEPING;
+    return true;
 }
 
 // a poll is retried on every wakeup so the deadline is set on the first try and kept until it returns
@@ -588,18 +620,14 @@ void process_poll_done(void) {
     current->poll_deadline = 0;
 }
 
-void process_wake_reader(struct process *p) {
-    if (p->state == PROC_READING)
-        p->state = PROC_READY;
-}
-
 void process_wake_readers(void) {
     for (int i = 0; i < MAX_PROCESSES; i++)
-        process_wake_reader(&processes[i]);
+        if (processes[i].state == PROC_READING)
+            processes[i].state = PROC_READY;
 }
 
 uint64_t process_retry(struct interrupt_frame *regs) {
-    current->state = PROC_READING;
+    block(PROC_READING);
     process_mark_blocked(BLOCKED_RETRY);
     regs->rip -= INT80_LENGTH;
     return schedule((uint64_t)regs);
@@ -612,7 +640,6 @@ void process_free_dead(void) {
         if (p->state == PROC_DEAD && p != current) {
             vmm_free_address_space(p->pml4);
             kstack_free(p->kernel_stack);
-            ipc_drop_mappings(p);
             p->state = p->parent != NULL ? PROC_ZOMBIE : PROC_UNUSED;
         }
     }
@@ -717,9 +744,45 @@ void scheduler_start(void) {
     scheduler_enter();
 }
 
-static bool waits_for(struct process *parent, struct process *child) {
-    return parent != NULL && parent->state == PROC_WAITING
-        && (parent->wait_pid == -1 || parent->wait_pid == child->pid);
+// a waiting parent checks its children again on every wakeup
+static void tell_parent(struct process *p) {
+    struct process *parent = p->parent;
+    if (parent == NULL)
+        return;
+    if (parent->state == PROC_WAITING)
+        parent->state = PROC_READY;
+    if (!alive(p) || !(parent->actions[SIGCHLD].flags & SA_NOCLDSTOP))
+        process_signal(parent, SIGCHLD);
+}
+
+// a group is orphaned when no member has a parent in another group of the session that could continue it
+// init adopts processes but never continues them
+bool process_group_orphaned(int pgid) {
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        struct process *p = &processes[i];
+        if (alive(p) && p->pgid == pgid && p->parent != NULL && p->parent->pid != 1 && alive(p->parent)
+            && p->parent->sid == p->sid && p->parent->pgid != pgid)
+            return false;
+    }
+    return true;
+}
+
+// stopped processes nobody can continue anymore would stay forever
+static void release_orphans(int pgid) {
+    bool stopped = false;
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        stopped |= processes[i].state == PROC_STOPPED && processes[i].pgid == pgid;
+    if (stopped && process_group_orphaned(pgid)) {
+        process_signal_group(pgid, SIGHUP);
+        process_signal_group(pgid, SIGCONT);
+    }
+}
+
+static struct process *find(int pid) {
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        if (processes[i].state != PROC_UNUSED && processes[i].pid == pid)
+            return &processes[i];
+    return NULL;
 }
 
 static void process_kill(struct process *p, int status) {
@@ -730,7 +793,6 @@ static void process_kill(struct process *p, int status) {
         }
     }
 
-    ipc_close_handles(p, false);
     p->status = status;
     p->state = PROC_DEAD;
 #ifdef SELFTEST
@@ -738,19 +800,26 @@ static void process_kill(struct process *p, int status) {
         selftest_finish(status);
 #endif
 
-    if (waits_for(p->parent, p))
-        p->parent->state = PROC_READY;
-    if (p->parent != NULL)
-        process_signal(p->parent, SIGCHLD);
+    tell_parent(p);
+    if (p->pid == p->sid)
+        tty_release(p->sid);
+    if (p->parent != NULL && p->parent->sid == p->sid && p->parent->pgid != p->pgid)
+        release_orphans(p->pgid);
 
-    // shortcut: orphans are not given to init do it when something needs to reap them
+    struct process *init = find(1);
+    if (init != NULL && !alive(init))
+        init = NULL;
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *child = &processes[i];
-        if (child->state != PROC_UNUSED && child->parent == p) {
-            child->parent = NULL;
-            if (child->state == PROC_ZOMBIE)
-                child->state = PROC_UNUSED;
-        }
+        if (child->state == PROC_UNUSED || child->parent != p)
+            continue;
+        child->parent = init;
+        if (init == NULL && child->state == PROC_ZOMBIE)
+            child->state = PROC_UNUSED;
+        else if (!alive(child))
+            tell_parent(child);
+        if (child->sid == p->sid && child->pgid != p->pgid)
+            release_orphans(child->pgid);
     }
 }
 
@@ -759,38 +828,65 @@ void process_exit(int status) {
     process_kill(current, status);
 }
 
-static bool alive(struct process *p) {
-    return p->state != PROC_UNUSED && p->state != PROC_DEAD && p->state != PROC_ZOMBIE;
+// caller must schedule right after
+void process_stop(int sig) {
+    current->state = PROC_STOPPED;
+    current->report = STOP_STATUS(sig);
+    tell_parent(current);
 }
 
 void process_signal(struct process *p, int sig) {
-    if (!alive(p) || signal_ignored(p, sig))
+    if (!alive(p))
         return;
 
-    uint64_t bit = 1ull << (sig - 1);
+    // stops and continues cancel each other even when they are ignored or blocked
+    uint64_t bit = SIG_BIT(sig);
+    if (sig == SIGCONT) {
+        p->sig_pending &= ~STOP_SIGNALS;
+        if (p->state == PROC_STOPPED) {
+            p->state = PROC_READY;
+            p->report = CONTINUE_STATUS;
+            tell_parent(p);
+        }
+    } else if (bit & STOP_SIGNALS) {
+        p->sig_pending &= ~SIG_BIT(SIGCONT);
+    }
+    if (signal_ignored(p, sig))
+        return;
+
     p->sig_pending |= bit;
     bool blocked = p->state == PROC_READING || p->state == PROC_WAITING || p->state == PROC_SLEEPING;
-    if (blocked && (!(p->sig_mask & bit) || sig == 9))
+    if ((blocked && (!(p->sig_mask & bit) || sig == SIGKILL)) || (p->state == PROC_STOPPED && sig == SIGKILL))
         p->state = PROC_READY;
 }
 
-// shortcut: no process groups so the terminal signals every process and init ignores what it has no handler for
-void process_signal_all(int sig) {
-    for (int i = 0; i < MAX_PROCESSES; i++)
-        process_signal(&processes[i], sig);
+// signal zero only checks that somebody is there
+int process_signal_group(int pgid, int sig) {
+    int err = -ESRCH;
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        struct process *p = &processes[i];
+        if (!alive(p) || p->pgid != pgid)
+            continue;
+        err = 0;
+        if (sig != 0)
+            process_signal(p, sig);
+    }
+    return err;
 }
 
-// pid 0 and below mean every process because there are no groups yet
+// zero is the own group minus one everybody else and below that the group minus pid
 int process_kill_pid(int pid, int sig) {
     if (sig < 0 || sig >= NSIG)
         return -EINVAL;
+    if (pid == 0 || pid < -1)
+        return process_signal_group(pid == 0 ? current->pgid : -pid, sig);
 
     bool found = false;
     for (int i = 0; i < MAX_PROCESSES; i++) {
         struct process *p = &processes[i];
         if (!alive(p))
             continue;
-        if (pid > 0 ? p->pid != pid : (p->pid == 1 || (pid == -1 && p == current)))
+        if (pid > 0 ? p->pid != pid : (p->pid == 1 || p == current))
             continue;
 
         found = true;
@@ -798,6 +894,51 @@ int process_kill_pid(int pid, int sig) {
             process_signal(p, sig);
     }
     return found ? 0 : -ESRCH;
+}
+
+// a zombie leader still holds its group together until it is reaped
+bool process_group_in_session(int pgid, int sid) {
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        if (processes[i].state != PROC_UNUSED && processes[i].pgid == pgid && processes[i].sid == sid)
+            return true;
+    return false;
+}
+
+int process_setpgid(int pid, int pgid) {
+    if (pgid < 0)
+        return -EINVAL;
+
+    struct process *p = pid == 0 ? current : find(pid);
+    if (p == NULL || (p != current && p->parent != current))
+        return -ESRCH;
+    if (p != current && p->execed)
+        return -EACCES;
+    if (pgid == 0)
+        pgid = p->pid;
+    if (p->sid != current->sid || p->pid == p->sid
+        || (pgid != p->pid && !process_group_in_session(pgid, p->sid)))
+        return -EPERM;
+
+    p->pgid = pgid;
+    return 0;
+}
+
+int process_getpgid(int pid) {
+    struct process *p = pid == 0 ? current : find(pid);
+    return p != NULL ? p->pgid : -ESRCH;
+}
+
+int process_getsid(int pid) {
+    struct process *p = pid == 0 ? current : find(pid);
+    return p != NULL ? p->sid : -ESRCH;
+}
+
+int process_setsid(void) {
+    for (int i = 0; i < MAX_PROCESSES; i++)
+        if (processes[i].state != PROC_UNUSED && processes[i].pgid == current->pid)
+            return -EPERM;
+    current->sid = current->pgid = current->pid;
+    return current->sid;
 }
 
 struct process *process_current(void) {
@@ -956,8 +1097,7 @@ int64_t process_mmap(uint64_t len, int prot) {
 // only the mmap area so the image and stack stay safe
 int64_t process_munmap(uint64_t addr, uint64_t len) {
     if ((addr & (PAGE_SIZE - 1)) || len == 0 || addr < USER_MMAP_BASE
-        || addr >= current->mmap_next || len > current->mmap_next - addr
-        || ipc_range_mapped(current, addr, len))
+        || addr >= current->mmap_next || len > current->mmap_next - addr)
         return -EINVAL;
 
     unmap_range(addr, (len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1));
